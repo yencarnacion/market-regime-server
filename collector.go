@@ -4,16 +4,19 @@ import (
 	"context"
 	"log"
 	"net/url"
+	"slices"
+	"strings"
 	"time"
 )
 
 type closeReview struct {
-	Date    string      `json:"date"`
-	Close   time.Time   `json:"close"`
-	SPY     *float64    `json:"spy_pct,omitempty"`
-	QQQ     *float64    `json:"qqq_pct,omitempty"`
-	Regime  *assessment `json:"regime,omitempty"`
-	Breadth *breadth    `json:"breadth,omitempty"`
+	Date    string             `json:"date"`
+	Close   time.Time          `json:"close"`
+	Prices  map[string]float64 `json:"prices,omitempty"`
+	SPY     *float64           `json:"spy_pct,omitempty"`
+	QQQ     *float64           `json:"qqq_pct,omitempty"`
+	Regime  *assessment        `json:"regime,omitempty"`
+	Breadth *breadth           `json:"breadth,omitempty"`
 }
 
 func (a *alpaca) updateReview(ctx context.Context, m *market, s sessionInfo, stocks map[string]stock, now time.Time) {
@@ -37,20 +40,49 @@ func (a *alpaca) updateReview(ctx context.Context, m *market, s sessionInfo, sto
 		return &pct
 	}
 	r := closeReview{Date: day, Close: *s.LastClose, SPY: change("SPY"), QQQ: change("QQQ")}
+	// The daily close includes eligible closing-auction prints that can arrive
+	// after the last regular minute bar has ended.
+	benchmarks := a.cfg.equities[:min(4, len(a.cfg.equities))]
+	r.Prices = make(map[string]float64, len(benchmarks))
+	for _, sym := range benchmarks {
+		if price := stocks[sym].barOn(day).Close; price > 0 {
+			r.Prices[sym] = price
+		}
+	}
 	// A premarket restart can get only one completed daily bar in snapshots.
 	// Fill both closing comparisons from daily history, including holidays.
 	m.mu.RLock()
 	old := m.review
 	m.mu.RUnlock()
-	needs := old == nil || old.Date != day || old.SPY == nil || old.QQQ == nil
-	if (r.SPY == nil || r.QQQ == nil) && needs && prev != "" && now.Sub(a.reviewAttempt) >= 5*time.Minute {
+	if old != nil && old.Date == day {
+		for _, sym := range benchmarks {
+			if _, ok := r.Prices[sym]; !ok && old.Prices[sym] > 0 {
+				r.Prices[sym] = old.Prices[sym]
+			}
+		}
+		if r.SPY == nil {
+			r.SPY = old.SPY
+		}
+		if r.QQQ == nil {
+			r.QQQ = old.QQQ
+		}
+		r.Regime, r.Breadth = old.Regime, old.Breadth
+	}
+	needs := r.SPY == nil || r.QQQ == nil || len(r.Prices) < len(benchmarks)
+	if needs && prev != "" && now.Sub(a.reviewAttempt) >= 5*time.Minute {
 		a.reviewAttempt = now
 		var page struct {
 			Bars map[string][]bar `json:"bars"`
 		}
-		q := url.Values{"symbols": {"SPY,QQQ"}, "timeframe": {"1Day"}, "start": {prev}, "end": {day + "T23:59:59Z"}, "feed": {a.cfg.feed}, "adjustment": {"raw"}, "limit": {"100"}}
+		symbols := slices.Clone(benchmarks)
+		for _, sym := range []string{"SPY", "QQQ"} {
+			if !slices.Contains(symbols, sym) {
+				symbols = append(symbols, sym)
+			}
+		}
+		q := url.Values{"symbols": {strings.Join(symbols, ",")}, "timeframe": {"1Day"}, "start": {prev}, "end": {day + "T23:59:59Z"}, "feed": {a.cfg.feed}, "adjustment": {"raw"}, "limit": {"100"}}
 		if err := a.get(ctx, a.dataURL+"/v2/stocks/bars", q, &page); err == nil {
-			for _, sym := range []string{"SPY", "QQQ"} {
+			for _, sym := range symbols {
 				var close, base float64
 				for _, b := range page.Bars[sym] {
 					switch marketDate(b.Time) {
@@ -60,11 +92,14 @@ func (a *alpaca) updateReview(ctx context.Context, m *market, s sessionInfo, sto
 						base = b.Close
 					}
 				}
+				if close > 0 && slices.Contains(benchmarks, sym) {
+					r.Prices[sym] = close
+				}
 				if close > 0 && base > 0 {
 					pct := 100 * (close - base) / base
 					if sym == "SPY" {
 						r.SPY = &pct
-					} else {
+					} else if sym == "QQQ" {
 						r.QQQ = &pct
 					}
 				}
@@ -73,16 +108,6 @@ func (a *alpaca) updateReview(ctx context.Context, m *market, s sessionInfo, sto
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.review != nil && m.review.Date == day {
-		old := m.review
-		if r.SPY == nil {
-			r.SPY = old.SPY
-		}
-		if r.QQQ == nil {
-			r.QQQ = old.QQQ
-		}
-		r.Regime, r.Breadth = old.Regime, old.Breadth
-	}
 	if m.lastRegular != nil && m.lastRegular.Date == day {
 		r.Regime = m.lastRegular.Regime
 		r.Breadth = m.lastRegular.Breadth

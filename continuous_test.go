@@ -142,7 +142,7 @@ func TestFrozenCalendarAndLastSessionRestore(t *testing.T) {
 	m.calendar = calendarFixture()
 	at := ny("2026-12-04 16:00")
 	pct := 1.2
-	m.review = &closeReview{Date: "2026-12-04", Close: at, SPY: &pct}
+	m.review = &closeReview{Date: "2026-12-04", Close: at, SPY: &pct, Prices: map[string]float64{"SPY": 100}}
 	a := alpaca{cfg: cfg}
 	if err := a.save(m); err != nil {
 		t.Fatal(err)
@@ -152,6 +152,9 @@ func TestFrozenCalendarAndLastSessionRestore(t *testing.T) {
 	d := next.snapshot(ny("2026-12-05 13:00"))
 	if d.Session.Phase != "closed" || d.Review == nil || *d.Review.SPY != pct || d.Announcement != nil || d.Regime.Quality != "closed" {
 		t.Fatal(d.Session, d.Review, d.Regime)
+	}
+	if d.Review.Prices["SPY"] != 100 {
+		t.Fatalf("lost the regular close after restart: %v", d.Review.Prices)
 	}
 }
 func TestOvernightPollUsesTradeDateAndPriorCoreClose(t *testing.T) {
@@ -205,6 +208,9 @@ func TestOvernightPollUsesTradeDateAndPriorCoreClose(t *testing.T) {
 	d := m.snapshot(at)
 	if snapshots != 2 || nightBars != 1 || d.Session.TradeDate != "2026-12-07" || *d.Equities[0].ChangePct != 5 || d.Review.Date != "2026-12-04" || d.Regime.Quality != "insufficient" || d.Announcement != nil || d.BenchmarkChart == nil || marketDate(d.BenchmarkChart.Start) != "2026-12-04" {
 		t.Fatal(snapshots, nightBars, d.Session, d.Equities, d.Regime)
+	}
+	if d.Review.Prices["SPY"] != 100 || *d.Equities[0].Value != 105 {
+		t.Fatalf("overnight price %v, regular closes %v", d.Equities[0].Value, d.Review.Prices)
 	}
 }
 func TestForwardSetupAmbiguityAndExpiry(t *testing.T) {
