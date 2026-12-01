@@ -117,7 +117,7 @@ func TestTransitionConfirmationAndCooldown(t *testing.T) {
 		at = at.Add(time.Minute)
 	}
 	e := tr.update(r, s, at)
-	if e == nil || !strings.Contains(e.Text, "alcista") {
+	if e == nil || e.Language != "en" || e.Text != "Equity bias is bullish. Conditions for directional breakouts are favorable. Conditions for reversion to volume-weighted average price are unfavorable." {
 		t.Fatal(e)
 	}
 	r.Bias = "bearish"

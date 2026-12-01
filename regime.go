@@ -317,9 +317,10 @@ func absInt(n int) int {
 }
 
 type announcement struct {
-	ID   string    `json:"id"`
-	At   time.Time `json:"at"`
-	Text string    `json:"text"`
+	ID       string    `json:"id"`
+	At       time.Time `json:"at"`
+	Text     string    `json:"text"`
+	Language string    `json:"language"`
 }
 type transitionTracker struct {
 	session, candidate, confirmed string
@@ -362,12 +363,10 @@ func (t *transitionTracker) update(r assessment, s sessionInfo, now time.Time) *
 	}
 	t.confirmed = signal
 	t.lastAlert = now.UTC()
-	bias := map[string]string{"bullish": "alcista", "bearish": "bajista", "neutral": "neutral"}[r.Bias]
-	label := map[string]string{"mixed": "mixtas", "favorable": "favorables", "unfavorable": "desfavorables"}
-	msg := fmt.Sprintf("Sesgo %s. Condiciones %s para rupturas y %s para la reversión al precio medio ponderado por volumen.", bias, label[r.Breakouts], label[r.Reversion])
+	msg := fmt.Sprintf("Equity bias is %s. Conditions for directional breakouts are %s. Conditions for reversion to volume-weighted average price are %s.", r.Bias, r.Breakouts, r.Reversion)
 	if r.Quality == "limited" {
-		msg += " Cobertura limitada."
+		msg += " Market data coverage is limited."
 	}
-	t.event = &announcement{key + "/" + t.lastBar.UTC().Format(time.RFC3339), t.lastAlert, msg}
+	t.event = &announcement{ID: key + "/" + t.lastBar.UTC().Format(time.RFC3339), At: t.lastAlert, Text: msg, Language: "en"}
 	return t.event
 }
