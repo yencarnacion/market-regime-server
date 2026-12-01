@@ -1,0 +1,292 @@
+package main
+
+import (
+	"log"
+	"sync"
+	"time"
+	_ "time/tzdata"
+)
+
+var marketZone = func() *time.Location {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		panic(err)
+	}
+	return loc
+}()
+
+func marketDate(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.In(marketZone).Format(time.DateOnly)
+}
+
+func equityTradeDate(at time.Time) string {
+	local := at.In(marketZone)
+	if local.Hour() >= 20 {
+		local = local.AddDate(0, 0, 1)
+	}
+	return local.Format(time.DateOnly)
+}
+
+type quote struct {
+	PhaseChangePct *float64   `json:"phase_change_pct,omitempty"`
+	Symbol         string     `json:"symbol"`
+	Value          *float64   `json:"value"`
+	AsOf           *time.Time `json:"as_of"`
+	State          string     `json:"state"`
+	PreviousClose  *float64   `json:"previous_close,omitempty"`
+	ChangePct      *float64   `json:"change_pct,omitempty"`
+	Change5mPct    *float64   `json:"change_5m_pct,omitempty"`
+	Change15mPct   *float64   `json:"change_15m_pct,omitempty"`
+}
+
+type sectorQuote struct {
+	quote
+	Name  string   `json:"name"`
+	VsSPY *float64 `json:"vs_spy_pp,omitempty"`
+}
+
+type breadth struct {
+	FreshAdvancing  int        `json:"fresh_advancing"`
+	FreshCompared   int        `json:"fresh_compared"`
+	Universe        string     `json:"universe"`
+	Session         string     `json:"session,omitempty"`
+	AsOf            *time.Time `json:"as_of"`
+	UniverseSize    int        `json:"universe_size"`
+	Advancing       int        `json:"advancing"`
+	Declining       int        `json:"declining"`
+	Unchanged       int        `json:"unchanged"`
+	ComparedToClose int        `json:"compared_to_close"`
+	AboveVWAP       int        `json:"above_vwap"`
+	ComparedToVWAP  int        `json:"compared_to_vwap"`
+	AboveVWAPPct    *float64   `json:"above_vwap_pct"`
+	State           string     `json:"state"`
+}
+
+type source struct {
+	Status string `json:"status"`
+	Detail string `json:"detail,omitempty"`
+}
+
+type dashboard struct {
+	PhaseChart      *phaseChart       `json:"phase_chart,omitempty"`
+	Session         sessionInfo       `json:"session"`
+	Regime          assessment        `json:"regime"`
+	Review          *closeReview      `json:"last_session,omitempty"`
+	Macro           []quote           `json:"macro"`
+	Pulse           []pulsePoint      `json:"price_pressure,omitempty"`
+	Announcement    *announcement     `json:"announcement,omitempty"`
+	BenchmarkChart  *benchmarkChart   `json:"benchmark_chart,omitempty"`
+	Sectors         []sectorQuote     `json:"sectors"`
+	SectorBenchmark quote             `json:"sector_benchmark"`
+	Version         int               `json:"schema_version"`
+	GeneratedAt     time.Time         `json:"generated_at"`
+	EquityFeed      string            `json:"equity_feed"`
+	IndexDataset    string            `json:"index_dataset"`
+	Sources         map[string]source `json:"sources"`
+	Equities        []quote           `json:"equities"`
+	Indices         []quote           `json:"indices"`
+	Breadth         breadth           `json:"breadth"`
+}
+
+type market struct {
+	observedSession   sessionInfo
+	phaseChart        *phaseChart
+	calendar          exchangeCalendar
+	lastRegular       *closeReview
+	review            *closeReview
+	regime            assessment
+	phaseStart        time.Time
+	announcement      *announcement
+	pulse             []pulsePoint
+	watch             []string
+	chart             *benchmarkChart
+	mu                sync.RWMutex
+	cfg               config
+	sources           map[string]source
+	equities, indices map[string]quote
+	breadth           breadth
+	vixHistory        []indexPoint
+	yieldHistory      []indexPoint
+}
+
+type indexPoint struct {
+	at    time.Time
+	value float64
+}
+
+// Use the last observation at or before the target. An old close across a
+// publication gap would produce a misleading five- or fifteen-minute change.
+func windowChange(history []indexPoint, at time.Time, price float64, window time.Duration) *float64 {
+	target := at.Add(-window)
+	for i := len(history) - 1; i >= 0; i-- {
+		point := history[i]
+		if point.at.After(target) {
+			continue
+		}
+		if target.Sub(point.at) > time.Minute || equityTradeDate(point.at) != equityTradeDate(at) {
+			return nil
+		}
+		change := 100 * (price - point.value) / point.value
+		return &change
+	}
+	return nil
+}
+
+func newMarket(c config) *market {
+	mode := "liquid_listed_stocks"
+	if c.universe != nil {
+		mode = "configured_symbols"
+	}
+	return &market{cfg: c, watch: monitoredEquities(c.equities), sources: map[string]source{
+		"alpaca": {"starting", ""}, "databento": {"starting", ""}, "breadth": {"starting", ""}, "charts": {"starting", ""}, "sectors": {"starting", ""},
+	}, equities: make(map[string]quote), indices: make(map[string]quote),
+		breadth: breadth{Universe: mode, UniverseSize: len(c.universe)}}
+}
+
+func (m *market) status(name, status, detail string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	next := source{status, detail}
+	if m.sources[name] != next {
+		m.sources[name] = next
+		log.Printf("%s %s %s", name, status, detail)
+	}
+}
+
+func (m *market) setEquities(updates map[string]quote) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, symbol := range m.watch {
+		q, ok := updates[symbol]
+		old := m.equities[symbol]
+		if ok && (old.AsOf == nil || !q.AsOf.Before(*old.AsOf)) {
+			m.equities[symbol] = q
+		} else if old.AsOf != nil {
+			old.State = "stale"
+			m.equities[symbol] = old
+		}
+	}
+}
+
+func (m *market) setIndex(symbol string, price float64, at time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if old := m.indices[symbol]; old.AsOf != nil && old.AsOf.After(at) {
+		return
+	}
+	q := quote{Symbol: symbol, Value: &price, AsOf: &at}
+	if symbol == "VIX" || symbol == "TNX" {
+		h := m.vixHistory
+		if symbol == "TNX" {
+			h = m.yieldHistory
+		}
+		cutoff := at.Add(-16 * time.Minute)
+		for len(h) > 0 && h[0].at.Before(cutoff) {
+			h = h[1:]
+		}
+		if n := len(h); n > 0 && h[n-1].at.Equal(at) {
+			h = h[:n-1]
+		}
+		q.Change5mPct = windowChange(h, at, price, 5*time.Minute)
+		q.Change15mPct = windowChange(h, at, price, 15*time.Minute)
+		h = append(h, indexPoint{at, price})
+		if symbol == "TNX" {
+			m.yieldHistory = h
+		} else {
+			m.vixHistory = h
+		}
+	}
+	m.indices[symbol] = q
+}
+
+func (m *market) setBreadth(b breadth) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b.Universe = m.breadth.Universe
+	m.breadth = b
+}
+
+func freshness(at *time.Time, now time.Time, maxAge time.Duration, status string) string {
+	if at == nil {
+		return "unavailable"
+	}
+	if status != "ok" && status != "partial" || at.After(now.Add(5*time.Second)) || now.Sub(*at) > maxAge {
+		return "stale"
+	}
+	return "current"
+}
+
+func (m *market) snapshot(now time.Time) dashboard {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	view := dashboard{Version: 1, GeneratedAt: now.UTC(), EquityFeed: m.cfg.feed, IndexDataset: indexDataset,
+		Sources: make(map[string]source, len(m.sources)), Breadth: m.breadth}
+	for k, v := range m.sources {
+		view.Sources[k] = v
+	}
+	readQuote := func(symbol string, prices map[string]quote, src string) quote {
+		q := prices[symbol]
+		q.Symbol = symbol
+		if q.State != "stale" {
+			q.State = freshness(q.AsOf, now, m.cfg.staleAfter, m.sources[src].Status)
+		}
+		return q
+	}
+	ordered := func(symbols []string, prices map[string]quote, src string) []quote {
+		list := make([]quote, 0, len(symbols))
+		for _, symbol := range symbols {
+			list = append(list, readQuote(symbol, prices, src))
+		}
+		return list
+	}
+	view.Session = m.calendar.session(now, m.cfg)
+	if seen := m.observedSession; view.Session.Phase == "overnight" && seen.Phase == "overnight" && seen.TradeDate == view.Session.TradeDate {
+		view.Session.Feed = seen.Feed
+		view.Session.Start = seen.Start
+	}
+	view.Review = m.review
+	view.Regime = m.regime
+	currentPhase := view.Session.Start != nil && view.Session.Start.Equal(m.phaseStart)
+	if !currentPhase || view.Regime.AsOf == nil || now.Sub(*view.Regime.AsOf) > 2*time.Minute {
+		if !currentPhase || view.Regime.Quality != "insufficient" {
+			view.Regime = waiting(view.Session.Phase, "Waiting for fresh observations for this session.")
+		}
+		if view.Session.Phase == "closed" {
+			view.Regime = waiting("closed", "Review the last session and next opening.")
+			view.Regime.Quality = "closed"
+		}
+	} else if m.announcement != nil && now.Sub(m.announcement.At) < 75*time.Second {
+		view.Announcement = m.announcement
+	}
+	if currentPhase && m.phaseChart != nil && view.Session.Start.Equal(m.phaseChart.Start) {
+		view.PhaseChart = m.phaseChart
+	}
+	if currentPhase && view.Session.Phase == "regular" {
+		view.Pulse = append([]pulsePoint(nil), m.pulse...)
+	}
+	if view.Session.Phase == "overnight" {
+		view.EquityFeed = view.Session.Feed
+	}
+	view.Macro = ordered([]string{"UUP", "GLD", "USO"}, m.equities, "alpaca")
+	view.Macro = append(view.Macro, readQuote("TNX", m.indices, "databento"))
+	view.BenchmarkChart = m.chart
+	spy := readQuote("SPY", m.equities, "alpaca")
+	view.SectorBenchmark = spy
+	for _, sector := range sectors {
+		q := readQuote(sector.symbol, m.equities, "sectors")
+		sq := sectorQuote{quote: q, Name: sector.name}
+		if q.State == "current" && spy.State == "current" && q.ChangePct != nil && spy.ChangePct != nil &&
+			(marketDate(*q.AsOf) == marketDate(*spy.AsOf) || view.Session.Phase == "overnight" && !q.AsOf.Before(*view.Session.Start) && !spy.AsOf.Before(*view.Session.Start)) && q.AsOf.Sub(*spy.AsOf).Abs() <= 2*time.Minute {
+			delta := *q.ChangePct - *spy.ChangePct
+			sq.VsSPY = &delta
+		}
+		view.Sectors = append(view.Sectors, sq)
+	}
+	view.Equities = ordered(m.cfg.equities, m.equities, "alpaca")
+	view.Indices = ordered(m.cfg.indices, m.indices, "databento")
+	view.Breadth.State = freshness(view.Breadth.AsOf, now, m.cfg.staleAfter, m.sources["breadth"].Status)
+	return view
+}
