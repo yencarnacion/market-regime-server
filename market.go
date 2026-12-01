@@ -71,6 +71,7 @@ type source struct {
 }
 
 type dashboard struct {
+	VIXChart        *vixChart         `json:"vix_chart,omitempty"`
 	PhaseChart      *phaseChart       `json:"phase_chart,omitempty"`
 	Session         sessionInfo       `json:"session"`
 	Regime          assessment        `json:"regime"`
@@ -92,6 +93,7 @@ type dashboard struct {
 }
 
 type market struct {
+	vixBook           vixBook
 	observedSession   sessionInfo
 	phaseChart        *phaseChart
 	calendar          exchangeCalendar
@@ -174,6 +176,9 @@ func (m *market) setEquities(updates map[string]quote) {
 func (m *market) setIndex(symbol string, price float64, at time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if symbol == "VIX" {
+		m.vixBook.add(at, at, price, price)
+	}
 	if old := m.indices[symbol]; old.AsOf != nil && old.AsOf.After(at) {
 		return
 	}
@@ -273,6 +278,13 @@ func (m *market) snapshot(now time.Time) dashboard {
 	view.Macro = ordered([]string{"UUP", "GLD", "USO"}, m.equities, "alpaca")
 	view.Macro = append(view.Macro, readQuote("TNX", m.indices, "databento"))
 	view.BenchmarkChart = m.chart
+	if chart := m.chart; chart != nil {
+		view.VIXChart = &vixChart{Current: m.vixBook.session(chart.Start, chart.End, now)}
+		if p := chart.Prior; p != nil {
+			prior := m.vixBook.session(p.Start, p.End, now)
+			view.VIXChart.Prior = &prior
+		}
+	}
 	spy := readQuote("SPY", m.equities, "alpaca")
 	view.SectorBenchmark = spy
 	for _, sector := range sectors {

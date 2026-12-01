@@ -59,7 +59,8 @@ func serve(ctx context.Context, c config, listener net.Listener) error {
 	dialer := net.Dialer{Timeout: 10 * time.Second}
 	indices := databento{key: c.dbKey, symbols: c.indices, dial: dialer.DialContext}
 	var workers sync.WaitGroup
-	workers.Add(2)
+	workers.Add(3)
+	go func() { defer workers.Done(); indices.backfillVIX(ctx, client, m) }()
 	go func() { defer workers.Done(); equities.run(ctx, m) }()
 	go func() { defer workers.Done(); indices.run(ctx, m) }()
 	api := &api{market: m, ctx: ctx}

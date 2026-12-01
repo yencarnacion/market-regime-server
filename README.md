@@ -40,6 +40,7 @@ Both transports return schema version 1. On reconnect, the first WebSocket messa
 | `equities[]` | Display-order watchlist, with `symbol`, `value`, `as_of`, and `state`. Includes `previous_close` and `change_pct` when a comparable close is available |
 | `indices[]` | Official published index levels, including spot VIX. VIX also has `change_5m_pct` and `change_15m_pct` when a baseline is available |
 | `benchmark_chart` | Regular-session one-minute closing prices for the first four watchlist symbols, with the previous session under `prior` |
+| `vix_chart` | Spot VIX for the matching regular equity sessions. Both `current` and optional `prior` have `start`, `end`, `open` when known, and minute `closes` with nulls for missing observations. |
 | `sectors[]`, `sector_benchmark` | Eleven named Select Sector SPDR ETF quotes and their SPY comparison quote. `vs_spy_pp` gives the difference in percentage points |
 | `breadth` | New York session date, universe size, advancing, declining, unchanged, above VWAP, percentage above VWAP, and the eligible count for each comparison |
 | `sources` | Status and optional error detail for `alpaca`, `breadth`, `charts`, `sectors` and `databento` |
@@ -68,6 +69,8 @@ The sector watchlist and SPY are collected independently of breadth membership. 
 ### Index timing and outages
 
 Databento streams the `trades` schema from `DBIX.CORE`, where each record carries a published index value. The default series are VIX, SPX, RUT, VIX1D, VIX9D, VIX3M, VVIX, VXN, RVX and SKEW. Set `INDEX_SYMBOLS` to customize the list. VIX is always included. The VIX change fields compare against the last observation at or before the target time on the same New York date, with a maximum baseline gap of one minute. [Databento index normalization](https://databento.com/docs/datasets/dbix-cgif)
+
+The VIX chart combines live and replayed ticks with Databento historical one-minute bars for completed sessions. Historical access uses the same server-side key over HTTPS. Clients share each backfill. The color reference is the opening spot observation near the regular equity bell. The headline can update outside the plotted hours.
 
 Collectors run independently. Databento reconnects with backoff and requests available intraday replay. During replay, the source reports `replaying` and cached observations stay stale until the gateway signals that it has caught up. The server keeps values in memory and repopulates them on restart. If the replay window has no publication for an index, its value stays null until the next publication.
 
