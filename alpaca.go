@@ -23,14 +23,16 @@ type bar struct {
 	Volume int64     `json:"v"`
 }
 
+type stockTrade struct {
+	Time  time.Time `json:"t"`
+	Price float64   `json:"p"`
+}
+
 type stock struct {
-	Trade struct {
-		Time  time.Time `json:"t"`
-		Price float64   `json:"p"`
-	} `json:"latestTrade"`
-	Minute   bar `json:"minuteBar"`
-	Daily    bar `json:"dailyBar"`
-	Previous bar `json:"prevDailyBar"`
+	Trade    stockTrade `json:"latestTrade"`
+	Minute   bar        `json:"minuteBar"`
+	Daily    bar        `json:"dailyBar"`
+	Previous bar        `json:"prevDailyBar"`
 }
 
 func (s stock) price() (float64, time.Time) {

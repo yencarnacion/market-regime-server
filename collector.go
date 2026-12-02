@@ -152,7 +152,35 @@ func (a *alpaca) snapshotFailure(m *market, s sessionInfo, now time.Time, err er
 	m.status("breadth", "error", "waiting for Alpaca snapshots")
 }
 
+func equityQuote(sym string, price float64, at time.Time, regular stock, s sessionInfo, day, prev string, now time.Time) quote {
+	q := quote{Symbol: sym, Value: &price, AsOf: &at}
+	comparable := marketDate(at) == day
+	if s.Phase == "overnight" {
+		comparable = s.Start != nil && !at.Before(*s.Start) && !at.After(now)
+	}
+	if base := regular.barOn(prev).Close; base > 0 && comparable {
+		pct := 100 * (price - base) / base
+		q.PreviousClose = &base
+		q.ChangePct = &pct
+	}
+	if s.Start != nil && !at.Before(*s.Start) {
+		q.PhaseChangePct = q.ChangePct
+		if s.Phase == "afterhours" {
+			q.PhaseChangePct = nil
+			if base := regular.barOn(day).Close; base > 0 {
+				pct := 100 * (price - base) / base
+				q.PhaseChangePct = &pct
+			}
+		}
+	}
+	if s.Start != nil && s.Phase != "closed" && at.Before(*s.Start) {
+		q.State = "stale"
+	}
+	return q
+}
+
 func (a *alpaca) pollAt(ctx context.Context, m *market, now time.Time) {
+	started := time.Now()
 	refreshed := a.schedule.Fetched != marketDate(now)
 	if err := a.refreshCalendar(ctx, m, now); err != nil {
 		m.status("calendar", "error", err.Error())
@@ -201,31 +229,9 @@ func (a *alpaca) pollAt(ctx context.Context, m *market, now time.Time) {
 		if price <= 0 || at.IsZero() {
 			continue
 		}
-		q := quote{Symbol: sym, Value: &price, AsOf: &at}
-		comparable := marketDate(at) == day
-		if s.Phase == "overnight" {
-			comparable = s.Start != nil && !at.Before(*s.Start) && !at.After(now)
-		}
-		if base := regular[sym].barOn(prev).Close; base > 0 && comparable {
-			pct := 100 * (price - base) / base
-			q.PreviousClose = &base
-			q.ChangePct = &pct
-		}
-		if s.Start != nil && !at.Before(*s.Start) {
-			q.PhaseChangePct = q.ChangePct
-			if s.Phase == "afterhours" {
-				q.PhaseChangePct = nil
-				if base := regular[sym].barOn(day).Close; base > 0 {
-					pct := 100 * (price - base) / base
-					q.PhaseChangePct = &pct
-				}
-			}
-		}
-		if s.Start != nil && s.Phase != "closed" && at.Before(*s.Start) {
-			q.State = "stale"
-		}
-		quotes[sym] = q
+		quotes[sym] = equityQuote(sym, price, at, regular[sym], s, day, prev, now)
 	}
+	m.seedLiveWatch(s, day, prev, regular)
 	m.setEquities(quotes)
 	for src, syms := range map[string][]string{"alpaca": a.cfg.equities, "sectors": sectorSymbols()} {
 		st, detail := "ok", ""
@@ -244,6 +250,11 @@ func (a *alpaca) pollAt(ctx context.Context, m *market, now time.Time) {
 			m.status("breadth", "error", err.Error())
 		} else {
 			a.participation(m, &b, regular, s, now, prev)
+			symbols := a.cfg.universe
+			if symbols == nil {
+				symbols = a.selected
+			}
+			m.seedLiveBreadth(symbols, regular)
 			m.setBreadth(b)
 			if b.ComparedToClose < b.UniverseSize || b.ComparedToVWAP < b.UniverseSize {
 				m.status("breadth", "partial", "some members lack comparable session observations")
@@ -262,13 +273,15 @@ func (a *alpaca) pollAt(ctx context.Context, m *market, now time.Time) {
 		r = waiting(s.Phase, "Phase bars unavailable or still forming.")
 		m.status("regime", "partial", err.Error())
 	} else {
-		r = evaluate(s, m.snapshot(now), a.tape, now)
+		observedAt := now.Add(time.Since(started))
+		r = evaluate(s, m.snapshot(observedAt), a.tape, observedAt)
 		m.status("regime", "ok", "")
 	}
 	alert := a.alerts.update(r, s, now)
 	m.mu.Lock()
 	m.regime, m.announcement = r, alert
 	m.phaseChart = a.tape.Chart
+	m.live.tape = a.tape
 	if s.Start != nil {
 		m.phaseStart = *s.Start
 	} else {

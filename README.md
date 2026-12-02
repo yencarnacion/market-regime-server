@@ -42,8 +42,9 @@ Both transports return schema version 1. On reconnect, the first WebSocket messa
 | `benchmark_chart` | Regular-session one-minute closing prices for the first four watchlist symbols, with the previous session under `prior` |
 | `vix_chart` | Spot VIX for the matching regular equity sessions. Both `current` and optional `prior` have `start`, `end`, `open` when known, and minute `closes` with nulls for missing observations. |
 | `sectors[]`, `sector_benchmark` | Eleven named Select Sector SPDR ETF quotes and their SPY comparison quote. `vs_spy_pp` gives the difference in percentage points |
+| `nasdaq_etf` | ONEQ, the Nasdaq Composite tracking ETF, quoted in dollars per share |
 | `breadth` | New York session date, universe size, advancing, declining, unchanged, above VWAP, percentage above VWAP, and the eligible count for each comparison |
-| `sources` | Status and optional error detail for `alpaca`, `breadth`, `charts`, `sectors` and `databento` |
+| `sources` | Provider and collector status, including the Alpaca trade connection (`alpaca_stream`) and breadth snapshots (`breadth`) |
 
 For the first TV screen, use the spot VIX level and its five-minute change, SPY and QQQ percentage changes, advancing versus declining counts, and percentage above VWAP. The API returns percentages directly, so a value of `2.5` displays as `2.5%`. Show a dash for an unavailable value. Put the observation time next to stale data.
 
@@ -53,10 +54,12 @@ By default, the server reads Alpaca's active tradable U.S. equity directory. It 
 
 Each cycle requests snapshots in batches of 100. The next cycle starts `EQUITY_REFRESH` after the last finishes, 30 seconds by default. The equity watchlist defaults to SPY, QQQ, IWM and DIA. Set `EQUITY_SYMBOLS` to change it. SPY supplies the reference session and previous trading date, including after holidays. [Alpaca stock snapshots](https://docs.alpaca.markets/us/reference/stocksnapshots-1)
 
+One shared Alpaca WebSocket subscribes to trades for the dashboard ETFs. During regular hours it also subscribes to every member of the selected breadth universe. Each one-second dashboard update uses the newest eligible trades received, including for sectors, SPY and ONEQ. Snapshots supply prior closes and daily VWAPs, reconcile observations and continue during stream outages. The observation timestamp advances when a price observation arrives. [Alpaca real-time stock data](https://docs.alpaca.markets/us/docs/real-time-stock-pricing-data)
+
 - Price is the latest trade, with the latest minute-bar close as a fallback. The timestamp belongs to the selected observation. Snapshots can include extended-hours activity.
 - Advances and declines compare the session's latest observed price with the prior trading date's reported close. A missing price or prior close excludes the symbol from `compared_to_close`. The comparison uses provider-reported prices without a separate corporate-action adjustment.
 - The VWAP comparison uses Alpaca's daily bar VWAP for the same New York date. The percentage is `100 × above_vwap / compared_to_vwap`. It is null until a positive-volume same-date bar and a usable price exist for at least one stock. This follows Alpaca's bar aggregation and trade-condition rules. [Alpaca bar aggregation](https://docs.alpaca.markets/us/docs/market-data-faq)
-- Each breadth result represents a completed sweep. `as_of` is the newest contributing observation. Individual members can have earlier observations on that trading date. A failed batch preserves the previous complete result and marks it stale.
+- After the first complete sweep, regular-session advancing, declining, unchanged and above-VWAP counts are recalculated from the latest available prices each second. `as_of` is the newest contributing observation. Individual members can have earlier observations on that trading date. A stream reconnect or a delayed snapshot retains the most recent observations collected so far for that session.
 
 ### Benchmark history and sector comparisons
 
@@ -95,7 +98,7 @@ Nasdaq and NYSE Arca scheduled overnight exchange trading for December 6, 2026 a
 
 ## Regime and setup evidence
 
-The `regime` assessment concerns the broad U.S. equity market, using SPY and QQQ. It updates from completed minute bars. Both ETFs require at least 20 usable minutes, 80% coverage of the phase and of the trailing window, and recent observations. Each phase resets its volume-weighted VWAP. Path efficiency divides the absolute first-to-last price change by total absolute minute-to-minute movement over up to 30 minutes.
+The `regime` assessment combines completed SPY and QQQ minute bars with current sectors, breadth and macro observations. While the trade stream is connected, the server reevaluates this evidence for the dashboard each second. The assessment timestamp identifies the latest completed minute. Both ETFs require at least 20 usable minutes, 80% coverage of the phase and of the trailing window, and recent observations. Each phase resets its volume-weighted VWAP. Path efficiency divides the absolute first-to-last price change by total absolute minute-to-minute movement over up to 30 minutes.
 
 - A directional ETF vote requires efficiency of at least 0.30, a move of at least 0.08%, and price on the matching side of VWAP. A bias requires agreement between SPY and QQQ and a net two supporting votes. Sector participation requires seven current ETFs. Core breadth requires fresh observations for at least half the universe and measures advances against the prior close. Outside core hours the model drops regular breadth. After-hours sector confirmation compares with that day's core close.
 - `price_pressure` counts rising minus falling prices between successive fresh observations in the configured stock universe and includes the number compared. Its chart is a sampled breadth proxy. The licensed NYSE TICK is a distinct tick-by-tick index. VIX's 15-minute change can temper an opposing bias. UUP, GLD and USO supply dollar, gold and oil ETF proxies. Databento's TNX supplies the 10-year Treasury yield, displayed as the published index divided by ten. Two simultaneous large cross-asset moves temper favorable setup ratings. [Databento TNX](https://databento.com/catalog/dbix/DBIX.CORE/Indices/TNX)

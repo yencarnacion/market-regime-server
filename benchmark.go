@@ -26,7 +26,7 @@ func sectorSymbols() []string {
 
 func monitoredEquities(equities []string) []string {
 	watch := slices.Clone(equities)
-	for _, s := range append(sectorSymbols(), "SPY", "QQQ", "UUP", "GLD", "USO") {
+	for _, s := range append(sectorSymbols(), "SPY", "QQQ", "UUP", "GLD", "USO", "ONEQ") {
 		if !slices.Contains(watch, s) {
 			watch = append(watch, s)
 		}

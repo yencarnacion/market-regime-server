@@ -71,6 +71,7 @@ type source struct {
 }
 
 type dashboard struct {
+	NasdaqETF       quote             `json:"nasdaq_etf"`
 	VIXChart        *vixChart         `json:"vix_chart,omitempty"`
 	PhaseChart      *phaseChart       `json:"phase_chart,omitempty"`
 	Session         sessionInfo       `json:"session"`
@@ -93,6 +94,7 @@ type dashboard struct {
 }
 
 type market struct {
+	live              liveEquities
 	vixBook           vixBook
 	observedSession   sessionInfo
 	phaseChart        *phaseChart
@@ -225,16 +227,30 @@ func freshness(at *time.Time, now time.Time, maxAge time.Duration, status string
 }
 
 func (m *market) snapshot(now time.Time) dashboard {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	view := dashboard{Version: 1, GeneratedAt: now.UTC(), EquityFeed: m.cfg.feed, IndexDataset: indexDataset,
 		Sources: make(map[string]source, len(m.sources)), Breadth: m.breadth}
 	for k, v := range m.sources {
 		view.Sources[k] = v
 	}
+	view.Session = m.calendar.session(now, m.cfg)
+	if seen := m.observedSession; view.Session.Phase == "overnight" && seen.Phase == "overnight" && seen.TradeDate == view.Session.TradeDate {
+		view.Session.Feed = seen.Feed
+		view.Session.Start = seen.Start
+	}
+	livePhase := m.live.matches(view.Session)
 	readQuote := func(symbol string, prices map[string]quote, src string) quote {
 		q := prices[symbol]
 		q.Symbol = symbol
+		if livePhase && (src == "alpaca" || src == "sectors") {
+			tick := m.live.trades[symbol]
+			if tick.Price > 0 && (q.AsOf == nil || tick.Time.After(*q.AsOf)) {
+				q = equityQuote(symbol, tick.Price, tick.Time, m.live.watch[symbol], view.Session, m.live.day, m.live.prev, now)
+				q.State = freshness(q.AsOf, now, m.cfg.staleAfter, m.sources["alpaca_stream"].Status)
+				return q
+			}
+		}
 		if q.State != "stale" {
 			q.State = freshness(q.AsOf, now, m.cfg.staleAfter, m.sources[src].Status)
 		}
@@ -246,11 +262,6 @@ func (m *market) snapshot(now time.Time) dashboard {
 			list = append(list, readQuote(symbol, prices, src))
 		}
 		return list
-	}
-	view.Session = m.calendar.session(now, m.cfg)
-	if seen := m.observedSession; view.Session.Phase == "overnight" && seen.Phase == "overnight" && seen.TradeDate == view.Session.TradeDate {
-		view.Session.Feed = seen.Feed
-		view.Session.Start = seen.Start
 	}
 	view.Review = m.review
 	view.Regime = m.regime
@@ -297,8 +308,28 @@ func (m *market) snapshot(now time.Time) dashboard {
 		}
 		view.Sectors = append(view.Sectors, sq)
 	}
+	view.NasdaqETF = readQuote("ONEQ", m.equities, "alpaca")
 	view.Equities = ordered(m.cfg.equities, m.equities, "alpaca")
 	view.Indices = ordered(m.cfg.indices, m.indices, "databento")
-	view.Breadth.State = freshness(view.Breadth.AsOf, now, m.cfg.staleAfter, m.sources["breadth"].Status)
+	breadthSource := m.sources["breadth"].Status
+	if livePhase && view.Session.Phase == "regular" {
+		if b := m.live.currentBreadth(now, m.cfg.staleAfter); b.AsOf != nil && (view.Breadth.AsOf == nil || !b.AsOf.Before(*view.Breadth.AsOf)) {
+			b.Universe = view.Breadth.Universe
+			view.Breadth = b
+			if m.sources["alpaca_stream"].Status == "ok" {
+				breadthSource = "ok"
+			}
+		}
+	}
+	view.Breadth.State = freshness(view.Breadth.AsOf, now, m.cfg.staleAfter, breadthSource)
+	// Recompute the display using fresh sectors, breadth and macro inputs. Tape and
+	// alerts retain their completed-minute clock. All clients share the assessment.
+	if livePhase && currentPhase && m.sources["alpaca_stream"].Status == "ok" && m.live.tape.start.Equal(m.phaseStart) {
+		if m.live.assessedSecond != now.Unix() || !m.live.assessedThrough.Equal(m.live.tape.through) {
+			m.live.assessment = evaluate(view.Session, view, m.live.tape, now)
+			m.live.assessedSecond, m.live.assessedThrough = now.Unix(), m.live.tape.through
+		}
+		view.Regime = m.live.assessment
+	}
 	return view
 }
