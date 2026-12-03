@@ -91,8 +91,9 @@ func TestAlpacaToClient(t *testing.T) {
 	}
 	delete(stocks, "B")
 	a.pollAt(context.Background(), m, at)
-	b = m.snapshot(at).Breadth
-	if requestCount != 1 || b.UniverseSize != 2 || b.ComparedToClose != 1 || b.ComparedToVWAP != 1 {
+	got = m.snapshot(at)
+	b = got.Breadth
+	if requestCount != 1 || b.UniverseSize != 2 || b.ComparedToClose != 1 || b.ComparedToVWAP != 1 || got.Sources["breadth"].Status != "partial" {
 		t.Fatalf("membership or coverage changed: %+v", b)
 	}
 	failBreadth = true
@@ -119,13 +120,44 @@ func TestBreadthSessionAndIndependentDenominators(t *testing.T) {
 	ipo.Trade.Price, ipo.Trade.Time = 11, day.Add(10*time.Hour)
 	old := ipo
 	old.Trade.Time = prev
-	b := calculateBreadth(map[string]stock{"A": beforeOpen, "B": ipo, "C": old}, []string{"A", "B", "C"}, session, prior)
-	if b.Unchanged != 1 || b.ComparedToClose != 1 || b.ComparedToVWAP != 1 || b.AboveVWAP != 1 || *b.AboveVWAPPct != 100 || b.UniverseSize != 3 {
+	open, close := ny(session+" 09:30"), ny(session+" 16:00")
+	core := sessionInfo{TradeDate: session, Start: &open, End: &close}
+	noVWAP := beforeOpen
+	noVWAP.Trade.Time = open
+	b := calculateBreadth(map[string]stock{"A": beforeOpen, "B": ipo, "C": old, "D": noVWAP}, []string{"A", "B", "C", "D"}, core, prior)
+	if b.Unchanged != 1 || b.ComparedToClose != 1 || b.ComparedToVWAP != 1 || b.AboveVWAP != 1 || *b.AboveVWAPPct != 100 || b.UniverseSize != 4 || b.awaitingPrint != 2 {
 		t.Fatalf("breadth: %+v", b)
 	}
-	b = calculateBreadth(nil, []string{"A"}, session, prior)
+	b = calculateBreadth(nil, []string{"A"}, core, prior)
 	if b.AboveVWAPPct != nil || b.AsOf != nil {
 		t.Fatal("fabricated data for empty universe")
+	}
+}
+
+func TestBreadthCoverage(t *testing.T) {
+	for _, tt := range []struct {
+		name                        string
+		size, close, vwap, awaiting int
+		state, want                 string
+	}{
+		{"Ethan December 3", 3000, 2948, 2948, 52, "current", "ok"},
+		{"at coverage floor", 20, 19, 19, 1, "current", "ok"},
+		{"below floor", 100, 94, 94, 6, "current", "partial"},
+		{"missing snapshot", 3000, 2999, 2999, 0, "current", "partial"},
+		{"missing prior close", 3000, 2999, 3000, 0, "current", "partial"},
+		{"missing VWAP", 3000, 3000, 2999, 0, "current", "partial"},
+		{"no prints yet", 3000, 0, 0, 3000, "unavailable", "partial"},
+		{"empty", 0, 0, 0, 0, "unavailable", "partial"},
+		{"stale", 3000, 3000, 3000, 0, "stale", "partial"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := breadth{UniverseSize: tt.size, ComparedToClose: tt.close, ComparedToVWAP: tt.vwap, awaitingPrint: tt.awaiting, State: tt.state}
+			s := b.coverage()
+			if s.Status != tt.want || !strings.Contains(s.Detail, fmt.Sprintf("A/D %d/%d", tt.close, tt.size)) ||
+				!strings.Contains(s.Detail, fmt.Sprintf("VWAP %d/%d", tt.vwap, tt.size)) {
+				t.Fatal(s)
+			}
+		})
 	}
 }
 

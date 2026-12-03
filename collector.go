@@ -245,7 +245,7 @@ func (a *alpaca) pollAt(ctx context.Context, m *market, now time.Time) {
 	}
 	a.sessionChart(ctx, m, s, regular["SPY"])
 	if s.Phase == "regular" {
-		b, err := a.breadth(ctx, regular, day, prev)
+		b, err := a.breadth(ctx, regular, s, prev)
 		if err != nil {
 			m.status("breadth", "error", err.Error())
 		} else {
@@ -256,11 +256,6 @@ func (a *alpaca) pollAt(ctx context.Context, m *market, now time.Time) {
 			}
 			m.seedLiveBreadth(symbols, regular)
 			m.setBreadth(b)
-			if b.ComparedToClose < b.UniverseSize || b.ComparedToVWAP < b.UniverseSize {
-				m.status("breadth", "partial", "some members lack comparable session observations")
-			} else {
-				m.status("breadth", "ok", "")
-			}
 		}
 	} else {
 		m.status("breadth", "closed", "regular-session breadth")
@@ -321,7 +316,7 @@ func (a *alpaca) participation(m *market, b *breadth, stocks map[string]stock, s
 		x := stocks[sym]
 		v, at := x.price()
 		baseline := x.barOn(prev).Close
-		if v <= 0 || at.Before(*s.Start) || at.After(now) || now.Sub(at) > min(a.cfg.staleAfter, 2*time.Minute) {
+		if v <= 0 || at.Before(*s.Start) || !at.Before(*s.End) || at.After(now) || now.Sub(at) > min(a.cfg.staleAfter, 2*time.Minute) {
 			continue
 		}
 		if baseline > 0 {

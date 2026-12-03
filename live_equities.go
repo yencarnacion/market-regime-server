@@ -109,11 +109,11 @@ func (l *liveEquities) currentBreadth(now time.Time, staleAfter time.Duration) b
 	if l.breadthSecond == now.Unix() || len(l.breadthSymbols) == 0 {
 		return l.breadth
 	}
-	b := calculateBreadth(l.members, l.breadthSymbols, l.day, l.prev)
+	b := calculateBreadth(l.members, l.breadthSymbols, l.session, l.prev)
 	for _, x := range l.members {
 		price, at := x.price()
 		base := x.barOn(l.prev).Close
-		if base > 0 && price > 0 && !at.Before(*l.session.Start) && !at.After(now) && now.Sub(at) <= min(staleAfter, 2*time.Minute) {
+		if base > 0 && price > 0 && !at.Before(*l.session.Start) && at.Before(*l.session.End) && !at.After(now) && now.Sub(at) <= min(staleAfter, 2*time.Minute) {
 			b.FreshCompared++
 			if price > base {
 				b.FreshAdvancing++

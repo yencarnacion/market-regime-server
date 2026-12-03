@@ -29,7 +29,7 @@ func TestLiveDashboardBetweenSnapshotSweeps(t *testing.T) {
 	originalSubscription := m.live.changed
 	m.seedLiveBreadth(cfg.universe, stocks)
 	m.setEquities(quotes)
-	m.setBreadth(calculateBreadth(stocks, cfg.universe, day, prev))
+	m.setBreadth(calculateBreadth(stocks, cfg.universe, s, prev))
 	m.phaseStart = *s.Start
 	m.live.tape = syntheticTape(*s.Start, 1)
 	m.status("alpaca_stream", "ok", "")
@@ -83,4 +83,41 @@ func TestAlpacaTradeWireFormat(t *testing.T) {
 	if e.eligible() {
 		t.Fatal("out-of-sequence trade accepted")
 	}
+}
+
+func TestBreadthStatusFollowsPublishedLiveObservations(t *testing.T) {
+	cfg := testConfig()
+	cfg.universe = []string{"A", "B"}
+	m := newMarket(cfg)
+	m.calendar = calendarFixture()
+	now := ny("2026-12-07 10:00")
+	s := m.calendar.session(now, cfg)
+	prev := ny("2026-12-04 16:00")
+	a := stock{Trade: stockTrade{now, 101}, Daily: bar{Time: *s.Start, VWAP: 100, Volume: 25}, Previous: bar{Time: prev, Close: 100}}
+	b := a
+	b.Trade = stockTrade{prev, 100}
+	b.Daily = bar{} // B has yet to report a regular VWAP.
+	stocks := map[string]stock{"A": a, "B": b}
+	m.seedLiveWatch(s, s.TradeDate, marketDate(prev), stocks)
+	m.seedLiveBreadth(cfg.universe, stocks)
+	m.setBreadth(calculateBreadth(stocks, cfg.universe, s, marketDate(prev)))
+	m.status("alpaca_stream", "ok", "")
+	check := func(at time.Time, status, detail string) {
+		t.Helper()
+		d := m.snapshot(at)
+		if got := d.Sources["breadth"]; got != (source{status, detail}) {
+			t.Fatalf("got %+v with breadth %+v", got, d.Breadth)
+		}
+	}
+	check(now, "partial", "A/D 1/2 · VWAP 1/2 · awaiting a regular-session price for 1")
+	next := now.Add(time.Second)
+	m.applyLiveTrades([]alpacaEvent{{Type: "t", Symbol: "B", Price: 102, At: next}}, m.live.changed, next)
+	check(next, "partial", "A/D 2/2 · VWAP 1/2")
+	b.Daily = a.Daily
+	stocks["B"] = b
+	m.seedLiveBreadth(cfg.universe, stocks)
+	check(next, "ok", "A/D 2/2 · VWAP 2/2")
+	check(next.Add(cfg.staleAfter+time.Second), "partial", "A/D 2/2 · VWAP 2/2 · prices are stale")
+	m.status("breadth", "error", "snapshot refresh failed")
+	check(next, "error", "snapshot refresh failed")
 }

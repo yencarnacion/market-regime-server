@@ -207,17 +207,27 @@ func mostLiquid(symbols []string, stocks map[string]stock, prev string, limit in
 	return out
 }
 
-func calculateBreadth(stocks map[string]stock, symbols []string, day, prev string) breadth {
-	b := breadth{Session: day, UniverseSize: len(symbols)}
+func calculateBreadth(stocks map[string]stock, symbols []string, session sessionInfo, prev string) breadth {
+	b := breadth{Session: session.TradeDate, UniverseSize: len(symbols)}
+	if session.Start == nil || session.End == nil {
+		return b
+	}
 	var newest time.Time
 	for _, sym := range symbols {
 		s := stocks[sym]
 		price, t := s.price()
-		if price <= 0 || marketDate(t) != day {
+		if price <= 0 || t.IsZero() {
+			continue
+		}
+		if t.Before(*session.Start) {
+			b.awaitingPrint++
+			continue
+		}
+		if !t.Before(*session.End) {
 			continue
 		}
 		previous := s.barOn(prev)
-		today := s.barOn(day)
+		today := s.barOn(session.TradeDate)
 		if previous.Close > 0 {
 			b.ComparedToClose++
 			switch {
@@ -249,7 +259,8 @@ func calculateBreadth(stocks map[string]stock, symbols []string, day, prev strin
 	return b
 }
 
-func (a *alpaca) breadth(ctx context.Context, stocks map[string]stock, day, prev string) (breadth, error) {
+func (a *alpaca) breadth(ctx context.Context, stocks map[string]stock, session sessionInfo, prev string) (breadth, error) {
+	day := session.TradeDate
 	if prev == "" || day == "" {
 		return breadth{}, errors.New("waiting for SPY session and prior close")
 	}
@@ -281,7 +292,7 @@ func (a *alpaca) breadth(ctx context.Context, stocks map[string]stock, day, prev
 		}
 		a.selected, a.selectionDay = symbols, day
 	}
-	return calculateBreadth(stocks, symbols, day, prev), nil
+	return calculateBreadth(stocks, symbols, session, prev), nil
 }
 
 func (a *alpaca) run(ctx context.Context, m *market) {

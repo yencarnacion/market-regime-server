@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"sync"
 	"time"
@@ -49,6 +50,7 @@ type sectorQuote struct {
 }
 
 type breadth struct {
+	awaitingPrint   int        // Last known price predates this regular session.
 	FreshAdvancing  int        `json:"fresh_advancing"`
 	FreshCompared   int        `json:"fresh_compared"`
 	Universe        string     `json:"universe"`
@@ -68,6 +70,25 @@ type breadth struct {
 type source struct {
 	Status string `json:"status"`
 	Detail string `json:"detail,omitempty"`
+}
+
+// Coverage describes the same observation set the client sees. Untraded
+// members stay in the universe and out of both comparison denominators.
+func (b breadth) coverage() source {
+	detail := fmt.Sprintf("A/D %d/%d · VWAP %d/%d", b.ComparedToClose, b.UniverseSize, b.ComparedToVWAP, b.UniverseSize)
+	if b.awaitingPrint > 0 {
+		detail += fmt.Sprintf(" · awaiting a regular-session price for %d", b.awaitingPrint)
+	}
+	if b.State == "stale" {
+		return source{"partial", detail + " · prices are stale"}
+	}
+	compared := min(b.ComparedToClose, b.ComparedToVWAP)
+	// Allow normal nonparticipation only when both comparisons cover at
+	// least 95% and all remaining members have a known pre-session price.
+	if b.UniverseSize > 0 && compared*100 >= 95*b.UniverseSize && compared+b.awaitingPrint == b.UniverseSize {
+		return source{"ok", detail}
+	}
+	return source{"partial", detail}
 }
 
 type dashboard struct {
@@ -155,6 +176,10 @@ func newMarket(c config) *market {
 func (m *market) status(name, status, detail string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.statusLocked(name, status, detail)
+}
+
+func (m *market) statusLocked(name, status, detail string) {
 	next := source{status, detail}
 	if m.sources[name] != next {
 		m.sources[name] = next
@@ -216,6 +241,7 @@ func (m *market) setBreadth(b breadth) {
 	defer m.mu.Unlock()
 	b.Universe = m.breadth.Universe
 	m.breadth = b
+	m.statusLocked("breadth", "ok", "")
 }
 
 func freshness(at *time.Time, now time.Time, maxAge time.Duration, status string) string {
@@ -324,6 +350,13 @@ func (m *market) snapshot(now time.Time) dashboard {
 		}
 	}
 	view.Breadth.State = freshness(view.Breadth.AsOf, now, m.cfg.staleAfter, breadthSource)
+	if m.sources["breadth"].Status == "ok" && view.Session.Phase == "regular" {
+		if view.Breadth.Session == view.Session.TradeDate {
+			view.Sources["breadth"] = view.Breadth.coverage()
+		} else {
+			view.Sources["breadth"] = source{"partial", "Waiting for this regular session’s breadth"}
+		}
+	}
 	// Recompute the display using fresh sectors, breadth and macro inputs. Tape and
 	// alerts retain their completed-minute clock. All clients share the assessment.
 	if livePhase && currentPhase && m.sources["alpaca_stream"].Status == "ok" && m.live.tape.start.Equal(m.phaseStart) {
