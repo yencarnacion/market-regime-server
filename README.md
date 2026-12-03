@@ -48,6 +48,21 @@ Both transports return schema version 1. On reconnect, the first WebSocket messa
 
 For the first TV screen, use the spot VIX level and its five-minute change, SPY and QQQ percentage changes, advancing versus declining counts, and percentage above VWAP. The API returns percentages directly, so a value of `2.5` displays as `2.5%`. Show a dash for an unavailable value. Put the observation time next to stale data.
 
+### Historical bars and trading calendar for research
+
+Any LAN client can request exchange dates or historical bars through the same endpoint. Symbols are independent of dashboard watchlists. Ethan supplies its configured provider credentials and makes read-only requests on demand. Longer downloads follow the returned cursor, one page at a time.
+
+```bash
+curl -G 'http://localhost:8080/api/v1/market' --data history=bars --data symbol=TQQQ --data start=2026-10-01 --data end=2026-10-02 --data timeframe=1Min
+curl -G 'http://localhost:8080/api/v1/market' --data history=calendar --data start=2026-09-01 --data end=2026-12-02
+curl -G 'http://localhost:8080/api/v1/market' --data history=bars --data source=databento --data symbol=VIX --data start=2026-10-01 --data end=2026-10-01
+```
+
+- **Stock and ETF bars** use the configured daytime Alpaca feed by default. You may set `feed=sip|iex|boats|overnight` subject to your entitlement. `timeframe` defaults to `1Min` and accepts Alpaca minute, hour, daily, weekly and monthly bar sizes. `adjustment` defaults to `raw` and also accepts `split`, `dividend`, `spin-off` or `all`. The `bars` array retains Alpaca's OHLC, volume, VWAP, trade count and interval-start timestamp. Extended-hours bars are included when the feed publishes them. [Alpaca historical bars](https://docs.alpaca.markets/us/reference/stockbars)
+- **Index bars** use `source=databento` and any available raw symbol in Ethan’s DBIX.CORE dataset. Timeframes are `1Sec`, `1Min`, `1Hour` and `1Day`. The output contains OHLC index levels and interval-start timestamps. Index publications have no share volume or share-weighted VWAP. History availability and billing follow the provider account. [Databento historical time series](https://databento.com/docs/api-historical/timeseries/timeseries-get-range)
+- **Date and paging conventions** apply to both sources. Date-only bounds include both New York calendar dates. For RFC3339 timestamps, the start is inclusive and the end is exclusive. Responses identify the symbol, provider, feed, adjustment and timeframe. Choose `limit=1..10000` and repeat the same query with the returned `next_page_token` as `page_token` until it is absent. No eligible bars returns an empty array. Four research requests may run concurrently. HTTP 429 signals that a client should retry. The dashboard WebSocket continues independently.
+- **Calendar** uses inclusive `YYYY-MM-DD` date bounds. Each entry has a session date and New York opening and closing times, including early closes. [Alpaca trading calendar](https://docs.alpaca.markets/us/reference/legacycalendar)
+
 ### Two-session history
 
 Use the same endpoint with an HTTP query to retrieve the archive. The server keeps the two most recent **regular sessions that have opened**, using the New York exchange calendar and its actual closing times. Before the open, on holidays and on weekends, the latest completed session stays available. At the next regular open, the new day starts alongside the previous trading day.

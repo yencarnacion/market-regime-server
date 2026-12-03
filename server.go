@@ -13,9 +13,10 @@ import (
 const dashboardPath = "/api/v1/market"
 
 type api struct {
-	market  *market
-	ctx     context.Context
-	streams sync.WaitGroup
+	market   *market
+	research *researchAPI
+	ctx      context.Context
+	streams  sync.WaitGroup
 }
 
 func (a *api) handler() http.Handler {
@@ -28,8 +29,12 @@ func (a *api) handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		if scope := r.URL.Query().Get("history"); scope != "" {
+			if scope == "bars" || scope == "calendar" {
+				a.research.serve(w, r)
+				return
+			}
 			if scope != "2d" && scope != "breadth" {
-				http.Error(w, "history must be 2d or breadth", http.StatusBadRequest)
+				http.Error(w, "history must be 2d, breadth, bars or calendar", http.StatusBadRequest)
 				return
 			}
 			raw, err := a.market.history.encode(scope == "breadth")
