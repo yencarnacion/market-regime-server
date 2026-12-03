@@ -178,8 +178,12 @@ func (a *alpaca) save(m *market) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(a.cfg.statePath)
-	if err = os.MkdirAll(dir, 0700); err != nil {
+	return writeState(a.cfg.statePath, data)
+}
+
+func writeState(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
 	f, err := os.CreateTemp(dir, ".session-*")
@@ -195,5 +199,5 @@ func (a *alpaca) save(m *market) error {
 	if cerr != nil {
 		return cerr
 	}
-	return os.Rename(f.Name(), a.cfg.statePath)
+	return os.Rename(f.Name(), path)
 }

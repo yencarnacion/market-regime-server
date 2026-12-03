@@ -15,6 +15,7 @@ import (
 )
 
 type bar struct {
+	Open   float64   `json:"o"`
 	High   float64   `json:"h"`
 	Low    float64   `json:"l"`
 	Time   time.Time `json:"t"`

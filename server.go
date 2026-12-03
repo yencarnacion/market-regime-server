@@ -27,6 +27,19 @@ func (a *api) handler() http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
+		if scope := r.URL.Query().Get("history"); scope != "" {
+			if scope != "2d" && scope != "breadth" {
+				http.Error(w, "history must be 2d or breadth", http.StatusBadRequest)
+				return
+			}
+			raw, err := a.market.history.encode(scope == "breadth")
+			if err != nil {
+				http.Error(w, "history unavailable", http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write(raw)
+			return
+		}
 		_ = json.NewEncoder(w).Encode(a.market.snapshot(time.Now()))
 	})
 	return mux

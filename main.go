@@ -59,7 +59,10 @@ func serve(ctx context.Context, c config, listener net.Listener) error {
 	dialer := net.Dialer{Timeout: 10 * time.Second}
 	indices := databento{key: c.dbKey, symbols: c.indices, dial: dialer.DialContext}
 	var workers sync.WaitGroup
-	workers.Add(4)
+	m.history.restore(c)
+	workers.Add(6)
+	go func() { defer workers.Done(); m.sampleHistory(ctx) }()
+	go func() { defer workers.Done(); equities.backfillHistory(ctx, m) }()
 	go func() { defer workers.Done(); indices.backfillVIX(ctx, client, m) }()
 	go func() { defer workers.Done(); equities.run(ctx, m) }()
 	go func() { defer workers.Done(); equities.streamTrades(ctx, m) }()
@@ -85,6 +88,9 @@ func serve(ctx context.Context, c config, listener net.Listener) error {
 	}
 	api.streams.Wait()
 	workers.Wait()
+	if err := m.history.save(c); err != nil {
+		log.Printf("history checkpoint: %v", err)
+	}
 	if errors.Is(serveErr, http.ErrServerClosed) {
 		return nil
 	}

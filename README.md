@@ -48,6 +48,23 @@ Both transports return schema version 1. On reconnect, the first WebSocket messa
 
 For the first TV screen, use the spot VIX level and its five-minute change, SPY and QQQ percentage changes, advancing versus declining counts, and percentage above VWAP. The API returns percentages directly, so a value of `2.5` displays as `2.5%`. Show a dash for an unavailable value. Put the observation time next to stale data.
 
+### Two-session history
+
+Use the same endpoint with an HTTP query to retrieve the archive. The server keeps the two most recent **regular sessions that have opened**, using the New York exchange calendar and its actual closing times. Before the open, on holidays and on weekends, the latest completed session stays available. At the next regular open, the new day starts alongside the previous trading day.
+
+| Query | Contents |
+| --- | --- |
+| `?history=breadth` | Session dates, open and close, and arrays of observed and estimated breadth readings with timestamps, counts and denominators |
+| `?history=2d` | The full archive. Each observed minute can include breadth, watchlist and sector ETF prices, macro quotes, Databento indices including VIX, the regime and setup assessment, and price pressure |
+
+```bash
+curl -sS 'http://localhost:8080/api/v1/market?history=breadth'
+```
+
+Sessions are oldest first. The live snapshot carries a small `history_revision` so clients can fetch the archive when it changes. The one-second live stream continues independently. Ethan records one observation per regular-session minute even with no clients connected, and writes an atomic checkpoint to `SESSION_STATE_PATH` with `.history.json` appended. For the default setting this is `state/session.json.history.json`. Keep the state directory when upgrading.
+
+On startup and after gaps, Ethan can reconstruct completed five-minute intervals from Alpaca historical bars. `bar_estimates` contains the breadth estimate and available watched-symbol prices. Full-archive frames also include the corresponding raw bars in `bars`, keyed by symbol, with the provider’s open, high, low, close, volume, VWAP and bar start time (`o/h/l/c/v/vw/t`). The frame timestamp is the end of the interval. Completed sessions get a full bar pass after the close. Breadth uses the configured universe or today's listed directory ranked by the preceding session's dollar volume, the raw prior close, the latest regular price, and cumulative volume-weighted regular-session VWAP. Listings, trade timing and bar eligibility can differ from the live universe and snapshots. Use `observed` first for overlapping minutes. Missing eligible observations remain missing. Regime, price pressure and index readings in this archive come from observations Ethan actually recorded. The live endpoint also offers the dedicated two-session benchmark and spot VIX charts. [Alpaca historical stock bars](https://docs.alpaca.markets/us/reference/stockbars)
+
 ### Breadth and equity timing
 
 By default, the server reads Alpaca's active tradable U.S. equity directory. It selects NASDAQ, NYSE and AMEX listings whose names identify common shares, ordinary shares, ADRs or shares of beneficial interest. Name filtering is approximate. From those candidates it ranks up to 3,000 by the prior session's daily VWAP times volume. Membership is fixed for the observed New York trading date within a run. To use an exact universe, set `BREADTH_SYMBOLS=AAPL,MSFT,NVDA` or another comma-separated list. [Alpaca asset directory](https://docs.alpaca.markets/us/reference/get-v2-assets-1)

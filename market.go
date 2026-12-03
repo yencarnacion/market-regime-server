@@ -71,6 +71,7 @@ type source struct {
 }
 
 type dashboard struct {
+	HistoryRevision int64             `json:"history_revision,omitempty"`
 	NasdaqETF       quote             `json:"nasdaq_etf"`
 	VIXChart        *vixChart         `json:"vix_chart,omitempty"`
 	PhaseChart      *phaseChart       `json:"phase_chart,omitempty"`
@@ -94,6 +95,7 @@ type dashboard struct {
 }
 
 type market struct {
+	history           historyBook
 	live              liveEquities
 	vixBook           vixBook
 	observedSession   sessionInfo
@@ -229,7 +231,7 @@ func freshness(at *time.Time, now time.Time, maxAge time.Duration, status string
 func (m *market) snapshot(now time.Time) dashboard {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	view := dashboard{Version: 1, GeneratedAt: now.UTC(), EquityFeed: m.cfg.feed, IndexDataset: indexDataset,
+	view := dashboard{Version: 1, HistoryRevision: m.history.revision(), GeneratedAt: now.UTC(), EquityFeed: m.cfg.feed, IndexDataset: indexDataset,
 		Sources: make(map[string]source, len(m.sources)), Breadth: m.breadth}
 	for k, v := range m.sources {
 		view.Sources[k] = v
