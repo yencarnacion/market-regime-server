@@ -261,7 +261,6 @@ func appendMove(path string, row moveSample) error {
 }
 
 func (s *moveService) get(ctx context.Context, sym string, at time.Time, replay bool) (moveResponse, error) {
-	date := marketDate(at)
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(sym))
 	// Replay reads append-only observations and separate atomic opening files.
@@ -269,7 +268,11 @@ func (s *moveService) get(ctx context.Context, sym string, at time.Time, replay 
 		lock := &s.locks[h.Sum32()%uint32(len(s.locks))]
 		lock.Lock()
 		defer lock.Unlock()
+		// Another client may have completed a refresh while this one waited.
+		// Include its receipt time in the live cutoff.
+		at = s.now()
 	}
+	date := marketDate(at)
 	path := filepath.Join(s.dir, sym, date+".jsonl")
 	view, last, err := loadMoves(path, at)
 	view.Symbol, view.Date = sym, date
