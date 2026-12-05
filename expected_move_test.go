@@ -16,6 +16,7 @@ func TestLiveMoveIndependentOfSpentHistoryBudget(t *testing.T) {
 	cfg := testConfig()
 	cfg.statePath = filepath.Join(t.TempDir(), "session.json")
 	cfg.openingBudget = .01
+	cfg.dbKey = "historical-test-key"
 	now := ny("2026-12-04 12:00")
 	premium := 2.
 	var live, paid int
@@ -69,6 +70,24 @@ func TestLiveMoveIndependentOfSpentHistoryBudget(t *testing.T) {
 	previous, err := s.get(context.Background(), "SPY", now.Add(-30*time.Second), true)
 	if err != nil || previous.Remaining == nil || math.Abs(previous.Remaining.Dollars-4) > 1e-8 {
 		t.Fatal(previous, err)
+	}
+
+	// A missing paid opening also cannot prevent capture during the live opening window.
+	now = ny("2026-12-04 09:31")
+	s.dir = t.TempDir()
+	path = filepath.Join(s.dir, "SPY", "2026-12-04.opening.json")
+	if err := saveLedger(path, openingLedger{Spent: .01}); err != nil {
+		t.Fatal(err)
+	}
+	open, err := s.get(context.Background(), "SPY", now, false)
+	if err != nil || open.OpeningStatus != "ok" || open.Opening == nil || open.Remaining == nil || open.Opening.Dollars != open.Remaining.Dollars {
+		t.Fatalf("live opening with spent budget: %+v, %v", open, err)
+	}
+	now = now.Add(10 * time.Minute)
+	premium++
+	later, err := s.get(context.Background(), "SPY", now, false)
+	if err != nil || later.Opening == nil || later.Remaining == nil || later.Opening.Dollars != open.Opening.Dollars || later.Remaining.Dollars <= later.Opening.Dollars || paid != 0 || len(s.queue) != 0 {
+		t.Fatalf("fixed opening and refreshed remaining with spent budget: %+v, paid requests %d, %v", later, paid, err)
 	}
 }
 
