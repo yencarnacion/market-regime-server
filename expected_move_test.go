@@ -108,3 +108,46 @@ func TestSixLegQuality(t *testing.T) {
 		}
 	}
 }
+
+func TestReplayKeepsRecordedLiveOpening(t *testing.T) {
+	cfg := testConfig()
+	cfg.statePath = filepath.Join(t.TempDir(), "session.json")
+	m := newMarket(cfg)
+	m.calendar = calendarFixture()
+	s := newMoveService(m, &alpaca{cfg: cfg})
+	now := ny("2026-12-04 09:32")
+	s.now = func() time.Time { return now }
+	ctx := context.Background()
+	early := ny("2026-12-04 09:31")
+	fixed := ny("2026-12-04 09:33")
+	base := filepath.Join(s.dir, "SPY", marketDate(early))
+	// Distinct prices make accidental substitution of the historical sample visible.
+	historical := moveSample{At: early, Status: "ok", Range: &moveRange{Dollars: 3, QuoteAt: early}, Opening: true}
+	if err := saveLedger(base+".opening.json", openingLedger{Sample: &historical}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(at time.Time, want *moveSample) {
+		t.Helper()
+		view, err := s.get(ctx, "SPY", at, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want == nil {
+			if view.Opening != nil || view.Remaining != nil {
+				t.Fatalf("unexpected opening or remaining at %s: %+v", at, view)
+			}
+		} else if view.Opening == nil || view.Opening.Dollars != want.Range.Dollars || view.OpeningStatus != "ok" {
+			t.Fatalf("expected fixed opening %.2f at %s: %+v", want.Range.Dollars, at, view)
+		}
+	}
+	check(early, nil) // A replay during the opening window gives live capture time to finish.
+	live := moveSample{At: fixed, Status: "ok", Range: &moveRange{Dollars: 5, QuoteAt: fixed}, Opening: true}
+	if err := appendMove(base+".jsonl", live); err != nil {
+		t.Fatal(err)
+	}
+	now = ny("2026-12-05 12:00")
+	check(early, nil)
+	check(fixed.Add(-time.Second), nil)
+	check(fixed, &live)
+	check(fixed.Add(time.Hour), &live)
+}

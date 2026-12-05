@@ -49,6 +49,8 @@ type moveResponse struct {
 	Remaining     *moveRange `json:"remaining,omitempty"`
 	LastGood      *time.Time `json:"last_good,omitempty"`
 	NextSession   string     `json:"next_session,omitempty"`
+
+	openingRecorded bool // A captured opening takes precedence even when replay has not reached it.
 }
 
 type openingJob struct {
@@ -221,7 +223,13 @@ func loadMoves(path string, until time.Time) (moveResponse, moveSample, error) {
 		if len(sc.Bytes()) == 0 {
 			continue
 		}
-		if json.Unmarshal(sc.Bytes(), &row) != nil || row.At.IsZero() || row.At.After(until) {
+		if json.Unmarshal(sc.Bytes(), &row) != nil || row.At.IsZero() {
+			continue
+		}
+		if row.Opening && row.Range != nil {
+			view.openingRecorded = true
+		}
+		if row.At.After(until) {
 			continue
 		}
 		if row.Opening && view.Opening == nil {
@@ -287,7 +295,8 @@ func (s *moveService) get(ctx context.Context, sym string, at time.Time, replay 
 	}
 	if replay {
 		day, e := s.dayFor(ctx, date)
-		if e == nil && day.Date != "" && !at.Before(day.Open.Add(time.Minute)) && view.Opening == nil {
+		canBackfill := !view.openingRecorded && !s.now().Before(day.Open.Add(openingWindow))
+		if e == nil && day.Date != "" && canBackfill && !at.Before(day.Open.Add(time.Minute)) {
 			rec, status, e := s.historicalOpening(ctx, sym, day, at)
 			if e != nil {
 				view.OpeningStatus = "provider_unavailable"
