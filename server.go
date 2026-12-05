@@ -15,6 +15,7 @@ const dashboardPath = "/api/v1/market"
 type api struct {
 	market   *market
 	research *researchAPI
+	moves    *moveService
 	ctx      context.Context
 	streams  sync.WaitGroup
 }
@@ -28,6 +29,14 @@ func (a *api) handler() http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
+		if r.URL.Query().Get("view") == "expected-move" {
+			if a.moves == nil {
+				http.Error(w, "expected move unavailable", 503)
+				return
+			}
+			a.moves.serve(w, r)
+			return
+		}
 		if scope := r.URL.Query().Get("history"); scope != "" {
 			if scope == "bars" || scope == "calendar" {
 				a.research.serve(w, r)

@@ -13,6 +13,7 @@ import (
 )
 
 type config struct {
+	openingBudget                             float64
 	addr, account, feed, keyID, secret, dbKey string
 	equities, indices, universe               []string
 	nightFeed, statePath                      string
@@ -104,6 +105,10 @@ func readConfig() (config, error) {
 	c.staleAfter, err = time.ParseDuration(setting("STALE_AFTER", "2m"))
 	if err != nil || c.staleAfter < c.refresh {
 		return c, errors.New("STALE_AFTER must be at least EQUITY_REFRESH")
+	}
+	c.openingBudget, err = strconv.ParseFloat(setting("EXPECTED_MOVE_OPENING_BUDGET_USD", "0.01"), 64)
+	if err != nil || !(c.openingBudget >= 0 && c.openingBudget <= 0.01) {
+		return c, errors.New("opening budget must be 0 through 0.01 USD")
 	}
 	return c, nil
 }

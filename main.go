@@ -69,7 +69,11 @@ func serve(ctx context.Context, c config, listener net.Listener) error {
 	go func() { defer workers.Done(); indices.run(ctx, m) }()
 	researchClient := &http.Client{Timeout: 40 * time.Second, CheckRedirect: client.CheckRedirect}
 	defer researchClient.CloseIdleConnections()
-	api := &api{market: m, ctx: ctx, research: &researchAPI{cfg: c, client: researchClient,
+	moves := newMoveService(m, &equities)
+	workers.Add(2)
+	go func() { defer workers.Done(); moves.captureOpen(ctx) }()
+	go func() { defer workers.Done(); moves.backfillOpen(ctx) }()
+	api := &api{market: m, ctx: ctx, moves: moves, research: &researchAPI{cfg: c, client: researchClient,
 		account: accountURL, stocks: equities.dataURL, indices: "https://hist.databento.com/v0/timeseries.get_range", slots: make(chan struct{}, 4)}}
 	server := &http.Server{Handler: api.handler(), ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
 	done := make(chan error, 1)
