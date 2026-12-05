@@ -14,6 +14,13 @@ func TestOnDemandHistory(t *testing.T) {
 		q := r.URL.Query()
 		switch r.URL.Path {
 		case "/v2/stocks/bars":
+			if q.Get("symbols") == "SPY" {
+				if q.Get("feed") != "boats" {
+					t.Error(q)
+				}
+				fmt.Fprint(w, `{"bars":{"SPY":[{"t":"2026-12-07T01:04:00Z","c":100.5}]}}`)
+				return
+			}
 			if q.Get("symbols") != "TQQQ" || q.Get("feed") != "sip" || q.Get("start") != "2026-11-01T04:00:00Z" || q.Get("end") != "2026-11-02T04:59:59.999999999Z" || q.Get("page_token") != "first" || r.Header.Get("APCA-API-KEY-ID") != "test-key" {
 				t.Error(q)
 			}
@@ -42,6 +49,10 @@ func TestOnDemandHistory(t *testing.T) {
 	w := get("history=bars&symbol=tqqq&start=2026-11-01&end=2026-11-01&page_token=first")
 	var p researchPage
 	if json.Unmarshal(w.Body.Bytes(), &p) != nil || w.Code != 200 || len(p.Bars) != 1 || p.Symbol != "TQQQ" || p.Next != "second" {
+		t.Fatal(w.Code, w.Body)
+	}
+	w = get("history=bars&symbol=SPY&feed=overnight&start=2026-12-07T01:00:00Z&end=2026-12-07T02:00:00Z")
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &p) != nil || p.Feed != "boats" || len(p.Bars) != 1 {
 		t.Fatal(w.Code, w.Body)
 	}
 	w = get("history=calendar&start=2026-11-27&end=2026-11-27")

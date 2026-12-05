@@ -29,7 +29,18 @@ type stockTrade struct {
 	Price float64   `json:"p"`
 }
 
+type stockQuote struct {
+	Time time.Time `json:"t"`
+	Bid  float64   `json:"bp"`
+	Ask  float64   `json:"ap"`
+}
+
+func (q stockQuote) twoSided() bool {
+	return q.Bid > 0 && q.Ask >= q.Bid
+}
+
 type stock struct {
+	Quote    stockQuote `json:"latestQuote"`
 	Trade    stockTrade `json:"latestTrade"`
 	Minute   bar        `json:"minuteBar"`
 	Daily    bar        `json:"dailyBar"`
@@ -78,6 +89,7 @@ type alpaca struct {
 	tape                  phaseTape
 	alerts                transitionTracker
 	dayStocks             map[string]stock
+	boatsDeniedDate       string
 	reviewAttempt         time.Time
 	lastCheckpoint        time.Time
 	calendarDay           string
@@ -87,6 +99,8 @@ type alpaca struct {
 	selectionDay          string
 	selected              []string
 }
+
+var errAlpacaForbidden = errors.New("Alpaca HTTP 403; check keys, feed entitlement and paper/live account setting")
 
 func (a *alpaca) get(ctx context.Context, endpoint string, query url.Values, dest any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?"+query.Encode(), nil)
@@ -102,7 +116,9 @@ func (a *alpaca) get(ctx context.Context, endpoint string, query url.Values, des
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		switch resp.StatusCode {
-		case 401, 403:
+		case 403:
+			return errAlpacaForbidden
+		case 401:
 			return fmt.Errorf("Alpaca HTTP %d; check keys, feed entitlement and paper/live account setting", resp.StatusCode)
 		case 429:
 			return errors.New("Alpaca HTTP 429; rate limit reached")

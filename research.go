@@ -186,7 +186,12 @@ func (s *researchAPI) bars(r *http.Request, q url.Values) (any, error) {
 	if p.Feed == "" {
 		p.Feed = s.cfg.feed
 	}
-	if !slices.Contains([]string{"sip", "iex", "boats", "overnight"}, p.Feed) || !barTimeframe.MatchString(p.Timeframe) ||
+	// Alpaca's indicative feed only supports latest data. Its historical bars
+	// are served under BOATS, with recency controlled by the account entitlement.
+	if p.Feed == "overnight" {
+		p.Feed = "boats"
+	}
+	if !slices.Contains([]string{"sip", "iex", "boats"}, p.Feed) || !barTimeframe.MatchString(p.Timeframe) ||
 		!slices.Contains([]string{"raw", "split", "dividend", "spin-off", "all"}, p.Adjustment) {
 		return nil, bad("unsupported stock feed, timeframe or adjustment")
 	}

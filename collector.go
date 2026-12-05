@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/url"
 	"slices"
@@ -128,9 +129,13 @@ func chooseOvernight(s sessionInfo, c config, stocks map[string]stock, now time.
 		return s
 	}
 	exchangeOpen := easternHour(*s.Start, 0, 21)
+	fresh := func(at time.Time) bool {
+		return !at.Before(exchangeOpen) && !at.After(now) && now.Sub(at) <= 2*time.Minute
+	}
 	for _, sym := range []string{"SPY", "QQQ"} {
-		price, at := stocks[sym].price()
-		if price <= 0 || at.Before(exchangeOpen) || at.After(now) || now.Sub(at) > 2*time.Minute {
+		x := stocks[sym]
+		price, at := x.price()
+		if !(price > 0 && fresh(at)) && !(x.Quote.twoSided() && fresh(x.Quote.Time)) {
 			return s
 		}
 	}
@@ -149,11 +154,15 @@ func (a *alpaca) snapshotFailure(m *market, s sessionInfo, now time.Time, err er
 	for _, src := range []string{"alpaca", "sectors", "regime"} {
 		m.status(src, "error", err.Error())
 	}
-	m.status("breadth", "error", "waiting for Alpaca snapshots")
+	if s.Phase == "regular" {
+		m.status("breadth", "error", "waiting for Alpaca snapshots")
+	} else {
+		m.status("breadth", "closed", "regular-session breadth")
+	}
 }
 
 func equityQuote(sym string, price float64, at time.Time, regular stock, s sessionInfo, day, prev string, now time.Time) quote {
-	q := quote{Symbol: sym, Value: &price, AsOf: &at}
+	q := quote{Symbol: sym, Value: &price, AsOf: &at, Feed: s.Feed}
 	comparable := marketDate(at) == day
 	if s.Phase == "overnight" {
 		comparable = s.Start != nil && !at.Before(*s.Start) && !at.After(now)
@@ -199,16 +208,24 @@ func (a *alpaca) pollAt(ctx context.Context, m *market, now time.Time) {
 		regular = a.dayStocks
 	} else {
 		a.dayStocks = regular
-		s = chooseOvernight(s, a.cfg, regular, now)
+		s = chooseOvernight(s, a.cfg, regular, now.Add(time.Since(started)))
 	}
-	m.mu.Lock()
-	m.observedSession = s
-	m.mu.Unlock()
 	a.updateReview(ctx, m, s, regular, now)
 	stocks := regular
 	if s.Phase == "overnight" && s.Feed != a.cfg.feed {
 		stocks = make(map[string]stock)
-		if err := a.snapshotsFrom(ctx, m.watch, stocks, s.Feed); err != nil {
+		autoATS := a.cfg.nightFeed == "auto" && s.Feed == "boats"
+		if autoATS && a.boatsDeniedDate == s.TradeDate {
+			s.Feed = "overnight"
+		}
+		err := a.snapshotsFrom(ctx, m.watch, stocks, s.Feed)
+		if autoATS && s.Feed == "boats" && errors.Is(err, errAlpacaForbidden) {
+			a.boatsDeniedDate = s.TradeDate
+			s.Feed = "overnight"
+			stocks = make(map[string]stock)
+			err = a.snapshotsFrom(ctx, m.watch, stocks, s.Feed)
+		}
+		if err != nil {
 			a.snapshotFailure(m, s, now, err)
 			a.sessionChart(ctx, m, s, regular["SPY"])
 			return
@@ -224,19 +241,36 @@ func (a *alpaca) pollAt(ctx context.Context, m *market, now time.Time) {
 		}
 	}
 	quotes := make(map[string]quote)
+	observedAt := now.Add(time.Since(started))
 	for _, sym := range m.watch {
 		price, at := stocks[sym].price()
 		if price <= 0 || at.IsZero() {
 			continue
 		}
-		quotes[sym] = equityQuote(sym, price, at, regular[sym], s, day, prev, now)
+		quotes[sym] = equityQuote(sym, price, at, regular[sym], s, day, prev, observedAt)
 	}
-	m.seedLiveWatch(s, day, prev, regular)
-	m.setEquities(quotes)
+	m.mu.Lock()
+	m.observedSession = s
+	m.seedLiveWatchLocked(s, day, prev, regular)
+	for sym, x := range stocks {
+		m.live.recordQuote(sym, x.Quote, observedAt)
+	}
+	m.setEquitiesLocked(quotes)
+	m.mu.Unlock()
 	for src, syms := range map[string][]string{"alpaca": a.cfg.equities, "sectors": sectorSymbols()} {
 		st, detail := "ok", ""
 		for _, sym := range syms {
-			if _, ok := quotes[sym]; !ok {
+			q, ok := quotes[sym]
+			if s.Phase == "overnight" {
+				book := stocks[sym].Quote
+				inSession := func(at time.Time) bool {
+					return !at.Before(*s.Start) && at.Before(*s.End) && !at.After(observedAt)
+				}
+				if !(ok && inSession(*q.AsOf)) && !(book.twoSided() && inSession(book.Time)) {
+					st, detail = "partial", "some symbols await an overnight trade or two-sided quote"
+					break
+				}
+			} else if !ok {
 				st, detail = "partial", "some symbols have no observation"
 				break
 			}

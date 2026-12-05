@@ -19,6 +19,7 @@ type liveEquities struct {
 	watch, members          map[string]stock
 	symbols, breadthSymbols []string
 	trades                  map[string]stockTrade
+	quotes                  map[string]stockQuote
 	changed                 chan struct{}
 	breadth                 breadth
 	breadthSecond           int64
@@ -33,9 +34,7 @@ func (l *liveEquities) matches(s sessionInfo) bool {
 		l.session.Phase == s.Phase && l.session.Feed == s.Feed && s.Phase != "closed" && s.Phase != "unknown"
 }
 
-func (m *market) seedLiveWatch(s sessionInfo, day, prev string, regular map[string]stock) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *market) seedLiveWatchLocked(s sessionInfo, day, prev string, regular map[string]stock) {
 	l := &m.live
 	if !l.matches(s) {
 		if l.changed != nil {
@@ -49,6 +48,9 @@ func (m *market) seedLiveWatch(s sessionInfo, day, prev string, regular map[stri
 		l.changed = make(chan struct{})
 		l.symbols = slices.Clone(m.watch)
 		l.trades = make(map[string]stockTrade, len(m.watch))
+		if s.Phase == "overnight" {
+			l.quotes = make(map[string]stockQuote, len(m.watch))
+		}
 		for _, sym := range m.watch {
 			l.trades[sym] = stockTrade{}
 		}
@@ -58,6 +60,17 @@ func (m *market) seedLiveWatch(s sessionInfo, day, prev string, regular map[stri
 	l.watch = make(map[string]stock, len(m.watch))
 	for _, sym := range m.watch {
 		l.watch[sym] = regular[sym]
+	}
+}
+
+// A newer one-sided or crossed update withdraws the previous two-sided quote.
+func (l *liveEquities) recordQuote(symbol string, q stockQuote, now time.Time) {
+	if l.quotes == nil {
+		return
+	}
+	if _, wanted := l.watch[symbol]; wanted && q.Time.After(l.quotes[symbol].Time) &&
+		!q.Time.Before(*l.session.Start) && q.Time.Before(*l.session.End) && !q.Time.After(now) {
+		l.quotes[symbol] = q
 	}
 }
 
@@ -130,11 +143,14 @@ type alpacaEvent struct {
 	Size       float64   `json:"s"`
 	At         time.Time `json:"t"`
 	Price      float64   `json:"p"`
+	Bid        float64   `json:"bp"`
+	Ask        float64   `json:"ap"`
 	Conditions []string  `json:"c"`
 	Tape       string    `json:"z"`
 	Message    string    `json:"msg"`
 	Code       int       `json:"code"`
 	Trades     []string  `json:"trades"`
+	Quotes     []string  `json:"quotes"`
 }
 
 // Only accept sale conditions eligible to update a consolidated minute close.
@@ -165,6 +181,10 @@ func (m *market) applyLiveTrades(events []alpacaEvent, changed <-chan struct{}, 
 		return
 	}
 	for _, e := range events {
+		if e.Type == "q" {
+			l.recordQuote(e.Symbol, stockQuote{e.At, e.Bid, e.Ask}, now)
+			continue
+		}
 		last, wanted := l.trades[e.Symbol]
 		if !wanted || !e.eligible() || !e.At.After(last.Time) || e.At.Before(*l.session.Start) ||
 			(l.session.End != nil && !e.At.Before(*l.session.End)) || e.At.After(now.Add(5*time.Second)) {
@@ -209,7 +229,11 @@ func (a *alpaca) streamTrades(ctx context.Context, m *market) {
 		if s.End != nil {
 			streamCtx, cancel = context.WithDeadline(ctx, *s.End)
 		}
-		err := a.readTrades(streamCtx, m, "wss://stream.data.alpaca.markets/"+version+"/"+s.Feed, symbols, changed)
+		var quoteSymbols []string
+		if s.Phase == "overnight" {
+			quoteSymbols = m.watch
+		}
+		err := a.readTrades(streamCtx, m, "wss://stream.data.alpaca.markets/"+version+"/"+s.Feed, symbols, quoteSymbols, changed)
 		if cancel != nil {
 			cancel()
 		}
@@ -239,7 +263,7 @@ func (a *alpaca) streamTrades(ctx context.Context, m *market) {
 	}
 }
 
-func (a *alpaca) readTrades(ctx context.Context, m *market, endpoint string, symbols []string, changed <-chan struct{}) error {
+func (a *alpaca) readTrades(ctx context.Context, m *market, endpoint string, symbols, quoteSymbols []string, changed <-chan struct{}) error {
 	c, resp, err := websocket.DefaultDialer.DialContext(ctx, endpoint, http.Header{})
 	if err != nil {
 		if resp != nil {
@@ -277,7 +301,11 @@ func (a *alpaca) readTrades(ctx context.Context, m *market, endpoint string, sym
 				case "connected":
 					err = write(map[string]string{"action": "auth", "key": a.cfg.keyID, "secret": a.cfg.secret})
 				case "authenticated":
-					err = write(map[string]any{"action": "subscribe", "trades": symbols})
+					sub := map[string]any{"action": "subscribe", "trades": symbols}
+					if len(quoteSymbols) > 0 {
+						sub["quotes"] = quoteSymbols
+					}
+					err = write(sub)
 				}
 				if err != nil {
 					return errors.New("Alpaca trade subscription failed")
@@ -285,8 +313,8 @@ func (a *alpaca) readTrades(ctx context.Context, m *market, endpoint string, sym
 			case "error":
 				return fmt.Errorf("Alpaca trade stream error %d", e.Code)
 			case "subscription":
-				if len(e.Trades) != len(symbols) {
-					return errors.New("Alpaca trade subscription incomplete")
+				if len(e.Trades) != len(symbols) || len(e.Quotes) != len(quoteSymbols) {
+					return errors.New("Alpaca subscription incomplete")
 				}
 				m.status("alpaca_stream", "ok", "")
 			}

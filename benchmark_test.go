@@ -82,7 +82,7 @@ func TestSectorReturnsUseComparableSPY(t *testing.T) {
 	at := time.Now().UTC()
 	older := at.Add(-3 * time.Minute)
 	level, spy, tech := 100.0, 0.8, 1.1
-	m.setEquities(map[string]quote{"SPY": {Symbol: "SPY", Value: &level, ChangePct: &spy, AsOf: &at}, "XLK": {Symbol: "XLK", Value: &level, ChangePct: &tech, AsOf: &at}, "XLI": {Symbol: "XLI", Value: &level, ChangePct: &tech, AsOf: &older}})
+	m.setEquitiesLocked(map[string]quote{"SPY": {Symbol: "SPY", Value: &level, ChangePct: &spy, AsOf: &at}, "XLK": {Symbol: "XLK", Value: &level, ChangePct: &tech, AsOf: &at}, "XLI": {Symbol: "XLI", Value: &level, ChangePct: &tech, AsOf: &older}})
 	m.status("alpaca", "ok", "")
 	m.status("sectors", "partial", "")
 	d := m.snapshot(at)

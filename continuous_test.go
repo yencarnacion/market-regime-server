@@ -254,3 +254,89 @@ func TestAutoNightCoverageAndDST(t *testing.T) {
 		t.Fatal("overnight date split at midnight")
 	}
 }
+
+func TestOvernightSnapshotsAndFeedHandoff(t *testing.T) {
+	cfg := testConfig()
+	cfg.nightFeed = "auto"
+	now := ny("2026-12-06 20:15")
+	a := alpaca{cfg: cfg, schedule: calendarFixture()}
+	a.schedule.Fetched = marketDate(now)
+	m := newMarket(cfg)
+	m.calendar = a.schedule
+	var requestFeeds []string
+	sipTrading := false
+	rejectBOATS := true
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/stocks/snapshots":
+			feed := r.URL.Query().Get("feed")
+			requestFeeds = append(requestFeeds, feed)
+			if feed == "boats" && rejectBOATS {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			quotes := map[string]stock{}
+			for _, symbol := range []string{"SPY", "QQQ"} {
+				x := stock{Quote: stockQuote{now, 101, 102}}
+				if feed == "sip" {
+					x.Daily = bar{Time: ny("2026-12-04 00:00"), Close: 100}
+					x.Previous = bar{Time: ny("2026-12-03 00:00"), Close: 99}
+					if !sipTrading {
+						x.Quote.Time = ny("2026-12-04 19:59")
+					} else {
+						x.Quote.Time = now.Add(time.Millisecond)
+					}
+				}
+				quotes[symbol] = x
+			}
+			if sipTrading {
+				time.Sleep(2 * time.Millisecond)
+			}
+			json.NewEncoder(w).Encode(quotes)
+		case "/v2/calendar":
+			fmt.Fprint(w, "[]")
+		case "/v2/stocks/bars":
+			fmt.Fprint(w, `{"bars":{}}`)
+		default:
+			t.Errorf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer host.Close()
+	a.client, a.dataURL, a.accountURL = host.Client(), host.URL, host.URL
+	check := func(wantFeed, wantRequests string) {
+		t.Helper()
+		requestFeeds = nil
+		a.pollAt(context.Background(), m, now)
+		d := m.snapshot(now.Add(time.Second))
+		q := d.Equities[0]
+		if strings.Join(requestFeeds, ",") != wantRequests || d.EquityFeed != wantFeed || q.BidAsk == nil ||
+			q.BidAsk.Feed != wantFeed || q.BidAsk.Bid != 101 || q.BidAsk.State != "current" || q.Value != nil ||
+			d.Indices[0].BidAsk != nil || d.Review.Prices["SPY"] != 100 || d.Breadth.ComparedToClose != 0 || d.Announcement != nil {
+			t.Fatalf("requests %v, feed %s, equity %+v, book %+v", requestFeeds, d.EquityFeed, q, q.BidAsk)
+		}
+	}
+	check("overnight", "sip,boats,overnight")
+	now = now.Add(time.Minute)
+	check("overnight", "sip,overnight")
+	old := m.live.changed
+	now = ny("2026-12-06 21:01")
+	sipTrading = true
+	check("sip", "sip")
+	m.applyLiveTrades([]alpacaEvent{{Type: "q", Symbol: "SPY", At: now.Add(time.Second), Bid: 1, Ask: 2}}, old, now.Add(time.Second))
+	if got := m.snapshot(now.Add(3 * time.Minute)).Equities[0].BidAsk; got == nil || got.Bid != 101 || got.State != "stale" {
+		t.Fatalf("obsolete subscription overwrote SIP or quote did not age: %+v", got)
+	}
+	// Explicit BOATS must neither switch to SIP nor retry using indicative quotes.
+	a.cfg.nightFeed, m.cfg.nightFeed = "boats", "boats"
+	now = now.Add(time.Minute)
+	requestFeeds = nil
+	a.pollAt(context.Background(), m, now)
+	if strings.Join(requestFeeds, ",") != "sip,boats" || m.snapshot(now).Sources["alpaca"].Status != "error" {
+		t.Fatal(requestFeeds)
+	}
+	rejectBOATS = false
+	check("boats", "sip,boats")
+	if got := m.snapshot(ny("2026-12-07 04:00")).Equities[0].BidAsk; got != nil {
+		t.Fatal("overnight book leaked into premarket", got)
+	}
+}

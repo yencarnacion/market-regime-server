@@ -32,6 +32,8 @@ func equityTradeDate(at time.Time) string {
 }
 
 type quote struct {
+	Feed           string     `json:"feed,omitempty"`
+	BidAsk         *bidAsk    `json:"bid_ask,omitempty"`
 	PhaseChangePct *float64   `json:"phase_change_pct,omitempty"`
 	Symbol         string     `json:"symbol"`
 	Value          *float64   `json:"value"`
@@ -41,6 +43,14 @@ type quote struct {
 	ChangePct      *float64   `json:"change_pct,omitempty"`
 	Change5mPct    *float64   `json:"change_5m_pct,omitempty"`
 	Change15mPct   *float64   `json:"change_15m_pct,omitempty"`
+}
+
+type bidAsk struct {
+	Bid   float64   `json:"bid"`
+	Ask   float64   `json:"ask"`
+	AsOf  time.Time `json:"as_of"`
+	Feed  string    `json:"feed"`
+	State string    `json:"state"`
 }
 
 type sectorQuote struct {
@@ -187,13 +197,11 @@ func (m *market) statusLocked(name, status, detail string) {
 	}
 }
 
-func (m *market) setEquities(updates map[string]quote) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *market) setEquitiesLocked(updates map[string]quote) {
 	for _, symbol := range m.watch {
 		q, ok := updates[symbol]
 		old := m.equities[symbol]
-		if ok && (old.AsOf == nil || !q.AsOf.Before(*old.AsOf)) {
+		if ok && (old.Feed != q.Feed || old.AsOf == nil || !q.AsOf.Before(*old.AsOf)) {
 			m.equities[symbol] = q
 		} else if old.AsOf != nil {
 			old.State = "stale"
@@ -273,11 +281,17 @@ func (m *market) snapshot(now time.Time) dashboard {
 		q.Symbol = symbol
 		if livePhase && (src == "alpaca" || src == "sectors") {
 			tick := m.live.trades[symbol]
-			if tick.Price > 0 && (q.AsOf == nil || tick.Time.After(*q.AsOf)) {
+			if tick.Price > 0 && (q.Feed != view.Session.Feed || q.AsOf == nil || tick.Time.After(*q.AsOf)) {
 				q = equityQuote(symbol, tick.Price, tick.Time, m.live.watch[symbol], view.Session, m.live.day, m.live.prev, now)
-				q.State = freshness(q.AsOf, now, m.cfg.staleAfter, m.sources["alpaca_stream"].Status)
-				return q
+				src = "alpaca_stream"
 			}
+			if book := m.live.quotes[symbol]; book.twoSided() && !book.Time.After(now) {
+				q.BidAsk = &bidAsk{book.Bid, book.Ask, book.Time.UTC(), view.Session.Feed,
+					freshness(&book.Time, now, min(m.cfg.staleAfter, 2*time.Minute), "ok")}
+			}
+		}
+		if q.Feed != "" && (q.Feed != view.Session.Feed || view.Session.Start != nil && q.AsOf != nil && q.AsOf.Before(*view.Session.Start)) {
+			q.State = "stale"
 		}
 		if q.State != "stale" {
 			q.State = freshness(q.AsOf, now, m.cfg.staleAfter, m.sources[src].Status)

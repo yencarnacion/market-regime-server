@@ -1,9 +1,16 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 func TestLiveDashboardBetweenSnapshotSweeps(t *testing.T) {
@@ -25,10 +32,10 @@ func TestLiveDashboardBetweenSnapshotSweeps(t *testing.T) {
 		stocks[sym] = reference
 		quotes[sym] = equityQuote(sym, 100, reference.Trade.Time, reference, s, day, prev, now)
 	}
-	m.seedLiveWatch(s, day, prev, stocks)
+	m.seedLiveWatchLocked(s, day, prev, stocks)
 	originalSubscription := m.live.changed
 	m.seedLiveBreadth(cfg.universe, stocks)
-	m.setEquities(quotes)
+	m.setEquitiesLocked(quotes)
 	m.setBreadth(calculateBreadth(stocks, cfg.universe, s, prev))
 	m.phaseStart = *s.Start
 	m.live.tape = syntheticTape(*s.Start, 1)
@@ -73,6 +80,58 @@ func TestLiveDashboardBetweenSnapshotSweeps(t *testing.T) {
 	}
 }
 
+func TestOvernightSocketReceivesWatchlistQuotes(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	start, end := now.Add(-time.Hour), now.Add(time.Hour)
+	cfg := testConfig()
+	m := newMarket(cfg)
+	m.seedLiveWatchLocked(sessionInfo{Phase: "overnight", Feed: "boats", Start: &start, End: &end}, "", "", nil)
+	events := []alpacaEvent{
+		{Type: "q", Symbol: "SPY", Bid: 100, Ask: 101, At: now.Add(-time.Second)},
+		{Type: "q", Symbol: "SPY", Bid: 1, Ask: 2, At: now.Add(-2 * time.Second)},
+		{Type: "q", Symbol: "QQQ", Bid: 51, Ask: 52, At: now.Add(-time.Second)},
+		{Type: "q", Symbol: "QQQ", Bid: 51, Ask: 0, At: now},
+		{Type: "q", Symbol: "X", Bid: 20, Ask: 21, At: now},
+	}
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var upgrader websocket.Upgrader
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		if err := conn.WriteJSON([]alpacaEvent{{Type: "success", Message: "authenticated"}}); err != nil {
+			t.Error(err)
+			return
+		}
+		var sub struct {
+			Action         string
+			Trades, Quotes []string
+		}
+		if err := conn.ReadJSON(&sub); err != nil || sub.Action != "subscribe" || !slices.Equal(sub.Trades, m.watch) || !slices.Equal(sub.Quotes, m.watch) {
+			t.Error("wrong overnight subscription", sub, err)
+			return
+		}
+		if err := conn.WriteJSON([]alpacaEvent{{Type: "subscription", Trades: m.watch, Quotes: m.watch}}); err != nil {
+			t.Error(err)
+			return
+		}
+		if err := conn.WriteJSON(events); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer host.Close()
+	a := alpaca{cfg: cfg}
+	_ = a.readTrades(context.Background(), m, "ws"+strings.TrimPrefix(host.URL, "http"), m.watch, m.watch, m.live.changed)
+	if q := m.live.quotes["SPY"]; q.Bid != 100 || !q.twoSided() || m.live.trades["SPY"].Price != 0 {
+		t.Fatal("quote-only update", q)
+	}
+	if m.live.quotes["QQQ"].twoSided() || len(m.live.quotes) != 2 || m.sources["alpaca_stream"].Status != "ok" {
+		t.Fatal(m.live.quotes, m.sources)
+	}
+}
+
 func TestAlpacaTradeWireFormat(t *testing.T) {
 	var e alpacaEvent
 	err := json.Unmarshal([]byte(`{"T":"t","S":"ONEQ","s":100,"p":97.27,"t":"2026-12-02T15:50:01.033Z","c":["@","F"],"z":"C"}`), &e)
@@ -98,7 +157,7 @@ func TestBreadthStatusFollowsPublishedLiveObservations(t *testing.T) {
 	b.Trade = stockTrade{prev, 100}
 	b.Daily = bar{} // B has yet to report a regular VWAP.
 	stocks := map[string]stock{"A": a, "B": b}
-	m.seedLiveWatch(s, s.TradeDate, marketDate(prev), stocks)
+	m.seedLiveWatchLocked(s, s.TradeDate, marketDate(prev), stocks)
 	m.seedLiveBreadth(cfg.universe, stocks)
 	m.setBreadth(calculateBreadth(stocks, cfg.universe, s, marketDate(prev)))
 	m.status("alpaca_stream", "ok", "")
